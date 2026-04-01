@@ -135,6 +135,16 @@ def build_share_chart(history_rows: list[dict]) -> go.Figure:
     return fig
 
 
+def render_recommendation_card(recommendation: dict) -> None:
+    st.markdown("**调价建议卡片**")
+    cols = st.columns([1.2, 1, 1.2])
+    cols[0].metric("建议动作", recommendation["action"])
+    cols[1].metric("建议标签", recommendation["label"])
+    suggested_price = recommendation["suggested_price"]
+    cols[2].metric("建议价格", "-" if suggested_price is None else f"{suggested_price:.2f}")
+    st.info(recommendation["reason"])
+
+
 st.title("PW 调价工作台")
 st.caption("首页聚焦展示范围、禁止跟价状态，以及出单最低价和出单最好两类关键对手。")
 
@@ -174,7 +184,7 @@ def row_matches(row: dict) -> bool:
 rows = [row for row in all_rows if row_matches(row)]
 
 st.subheader("建议列表")
-st.dataframe(rows, use_container_width=True, hide_index=True)
+st.dataframe(rows, width="stretch", hide_index=True)
 
 st.subheader("SKU 详情")
 sku_options = [row["SKU"] for row in rows]
@@ -189,12 +199,20 @@ else:
         scope = detail["scope"]
         latest = detail["latest"]
         history_rows = detail["history_rows"]
+        recommendation = detail["recommendation"]
+        trend_summary = detail["trend_summary"]
 
         info1, info2, info3, info4 = st.columns(4)
         info1.metric("SKU", scope.sku)
         info2.metric("负责人", scope.owner or "-")
         info3.metric("状态", "禁止跟价" if detail["restricted"] else "可分析")
         info4.metric("中文名称", scope.product_name or "-")
+
+        render_recommendation_card(recommendation)
+
+        st.markdown("**趋势判读摘要**")
+        for line in trend_summary:
+            st.write(f"- {line}")
 
         left, right = st.columns(2)
         with left:
@@ -220,10 +238,10 @@ else:
         if history_rows:
             chart1, chart2 = st.columns(2)
             with chart1:
-                st.plotly_chart(build_price_chart(history_rows), use_container_width=True)
+                st.plotly_chart(build_price_chart(history_rows), width="stretch")
             with chart2:
-                st.plotly_chart(build_sales_chart(history_rows), use_container_width=True)
-            st.plotly_chart(build_share_chart(history_rows), use_container_width=True)
+                st.plotly_chart(build_sales_chart(history_rows), width="stretch")
+            st.plotly_chart(build_share_chart(history_rows), width="stretch")
 
         st.markdown("**最近 14 次直接竞品快照**")
-        st.dataframe(history_rows, use_container_width=True, hide_index=True)
+        st.dataframe(history_rows, width="stretch", hide_index=True)

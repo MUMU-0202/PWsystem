@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import argparse
+import hashlib
+import json
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -14,9 +17,11 @@ from app.db.session import DB_PATH, create_db_and_tables, engine
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 DATA_DIR = BASE_DIR / "Data"
-PW_FILE = DATA_DIR / "EbayPW分析导出_近一月.xlsx"
+PW_DIR = DATA_DIR / "PW数据"
+DEFAULT_PW_FILE = DATA_DIR / "EbayPW分析导出_近一月.xlsx"
 SCOPE_FILE = DATA_DIR / "分配表.xlsx"
 RESTRICTION_FILE = DATA_DIR / "亏本强制涨价.xlsx"
+STATE_FILE = DATA_DIR / "import_state.json"
 
 
 @dataclass
@@ -77,10 +82,10 @@ def excel_serial_to_date(value: Any) -> date:
 
 
 def read_sheet_rows(path: Path, sheet_name: str) -> Iterable[dict[str, Any]]:
-    wb = load_workbook(path, read_only=True, data_only=True)
+    workbook = load_workbook(path, read_only=True, data_only=True)
     try:
-        ws = wb[sheet_name]
-        rows = ws.iter_rows(values_only=True)
+        sheet = workbook[sheet_name]
+        rows = sheet.iter_rows(values_only=True)
         headers = [str(cell).strip() if cell is not None else "" for cell in next(rows)]
         for row in rows:
             if row is None:
@@ -88,9 +93,44 @@ def read_sheet_rows(path: Path, sheet_name: str) -> Iterable[dict[str, Any]]:
             values = list(row)
             if not any(cell not in (None, "") for cell in values):
                 continue
-            yield {headers[idx]: values[idx] if idx < len(values) else None for idx in range(len(headers))}
+            yield {
+                headers[idx]: values[idx] if idx < len(values) else None
+                for idx in range(len(headers))
+            }
     finally:
-        wb.close()
+        workbook.close()
+
+
+def file_hash(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as file_obj:
+        for chunk in iter(lambda: file_obj.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def load_state() -> dict[str, Any]:
+    if not STATE_FILE.exists():
+        return {}
+    return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+
+
+def save_state(state: dict[str, Any]) -> None:
+    STATE_FILE.write_text(
+        json.dumps(state, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+def discover_latest_pw_file() -> Path:
+    candidates: list[Path] = []
+    if PW_DIR.exists():
+        candidates.extend(PW_DIR.glob("*.xlsx"))
+    if DEFAULT_PW_FILE.exists():
+        candidates.append(DEFAULT_PW_FILE)
+    if not candidates:
+        raise FileNotFoundError("未找到可导入的 PW Excel 文件。")
+    return max(candidates, key=lambda path: path.stat().st_mtime)
 
 
 def import_scope(session: Session) -> int:
@@ -137,10 +177,25 @@ def import_restrictions(session: Session) -> int:
     return count
 
 
-def import_pw_snapshots(session: Session) -> int:
-    session.exec(delete(PWSnapshot))
+def _existing_snapshot_keys(session: Session) -> set[tuple[str, str, str, str]]:
+    rows = session.exec(
+        select(
+            PWSnapshot.stat_date,
+            PWSnapshot.sales_code,
+            PWSnapshot.sku,
+            PWSnapshot.competitor_type,
+        )
+    ).all()
+    return {
+        (stat_date.isoformat(), sales_code, sku, competitor_type)
+        for stat_date, sales_code, sku, competitor_type in rows
+    }
+
+
+def import_pw_snapshots(session: Session, pw_file: Path) -> int:
+    existing_keys = _existing_snapshot_keys(session)
     count = 0
-    for row in read_sheet_rows(PW_FILE, "EbayPW分析"):
+    for row in read_sheet_rows(pw_file, "EbayPW分析"):
         sku = normalize_str(row.get("在售SKU"))
         sales_code = normalize_str(row.get("销售编号"))
         competitor_type = normalize_str(row.get("竞品类型"))
@@ -148,9 +203,14 @@ def import_pw_snapshots(session: Session) -> int:
         if not sku or not sales_code or not competitor_type or stat_raw in (None, ""):
             continue
 
+        stat_date = excel_serial_to_date(stat_raw)
+        snapshot_key = (stat_date.isoformat(), sales_code, sku, competitor_type)
+        if snapshot_key in existing_keys:
+            continue
+
         session.add(
             PWSnapshot(
-                stat_date=excel_serial_to_date(stat_raw),
+                stat_date=stat_date,
                 stat_datetime_raw=normalize_str(stat_raw),
                 sales_code=sales_code,
                 sku=sku,
@@ -184,8 +244,33 @@ def import_pw_snapshots(session: Session) -> int:
                 best_name=normalize_str(row.get("近7天出单最好-店铺名")),
             )
         )
+        existing_keys.add(snapshot_key)
         count += 1
     return count
+
+
+def refresh_scope_if_changed(session: Session, state: dict[str, Any]) -> int:
+    current_hash = file_hash(SCOPE_FILE)
+    previous_hash = state.get("scope_file_hash")
+    if current_hash == previous_hash:
+        return 0
+    rows = import_scope(session)
+    state["scope_file_hash"] = current_hash
+    state["scope_file_name"] = SCOPE_FILE.name
+    state["scope_updated_at"] = datetime.now().isoformat(timespec="seconds")
+    return rows
+
+
+def refresh_restrictions_if_changed(session: Session, state: dict[str, Any]) -> int:
+    current_hash = file_hash(RESTRICTION_FILE)
+    previous_hash = state.get("restriction_file_hash")
+    if current_hash == previous_hash:
+        return 0
+    rows = import_restrictions(session)
+    state["restriction_file_hash"] = current_hash
+    state["restriction_file_name"] = RESTRICTION_FILE.name
+    state["restriction_updated_at"] = datetime.now().isoformat(timespec="seconds")
+    return rows
 
 
 def reset_recommendations(session: Session) -> int:
@@ -196,24 +281,47 @@ def reset_recommendations(session: Session) -> int:
     return count
 
 
-def run_import() -> list[ImportStats]:
+def run_import(pw_file: Path | None = None) -> tuple[list[ImportStats], Path]:
     create_db_and_tables()
+    state = load_state()
+    target_pw_file = pw_file or discover_latest_pw_file()
     with Session(engine) as session:
         recommendation_rows = reset_recommendations(session)
-        scope_rows = import_scope(session)
-        restriction_rows = import_restrictions(session)
-        snapshot_rows = import_pw_snapshots(session)
+        scope_rows = refresh_scope_if_changed(session, state)
+        restriction_rows = refresh_restrictions_if_changed(session, state)
+        snapshot_rows = import_pw_snapshots(session, target_pw_file)
         session.commit()
-    return [
-        ImportStats("recommendation", recommendation_rows),
-        ImportStats("sku_scope", scope_rows),
-        ImportStats("sku_restriction", restriction_rows),
-        ImportStats("pw_snapshot", snapshot_rows),
-    ]
+
+    state["last_pw_file"] = str(target_pw_file)
+    state["last_pw_imported_at"] = datetime.now().isoformat(timespec="seconds")
+    save_state(state)
+
+    return (
+        [
+            ImportStats("recommendation_reset", recommendation_rows),
+            ImportStats("sku_scope_refreshed", scope_rows),
+            ImportStats("sku_restriction_refreshed", restriction_rows),
+            ImportStats("pw_snapshot_added", snapshot_rows),
+        ],
+        target_pw_file,
+    )
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="导入 PW、分配表和禁止跟价名单")
+    parser.add_argument(
+        "pw_file",
+        nargs="?",
+        help="可选：手动指定一个 PW Excel 文件路径；不传则自动选择最新文件。",
+    )
+    return parser.parse_args()
 
 
 if __name__ == "__main__":
-    stats = run_import()
+    args = parse_args()
+    selected_pw_file = Path(args.pw_file).expanduser().resolve() if args.pw_file else None
+    stats, used_pw_file = run_import(selected_pw_file)
     print(f"database: {DB_PATH}")
+    print(f"pw_file: {used_pw_file}")
     for item in stats:
         print(f"{item.table}: {item.rows}")
