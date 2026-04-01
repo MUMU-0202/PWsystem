@@ -1,0 +1,219 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any, Iterable
+
+from openpyxl import load_workbook
+from sqlmodel import Session, delete, select
+
+from app.db.models import PWSnapshot, Recommendation, SKURestriction, SKUScope
+from app.db.session import DB_PATH, create_db_and_tables, engine
+
+
+BASE_DIR = Path(__file__).resolve().parents[2]
+DATA_DIR = BASE_DIR / "Data"
+PW_FILE = DATA_DIR / "EbayPW分析导出_近一月.xlsx"
+SCOPE_FILE = DATA_DIR / "分配表.xlsx"
+RESTRICTION_FILE = DATA_DIR / "亏本强制涨价.xlsx"
+
+
+@dataclass
+class ImportStats:
+    table: str
+    rows: int
+
+
+def normalize_str(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def normalize_float(value: Any) -> float | None:
+    if value in (None, ""):
+        return None
+    if isinstance(value, str):
+        value = value.strip().replace("%", "")
+        if not value:
+            return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def normalize_ratio(value: Any) -> float | None:
+    if value in (None, ""):
+        return None
+    if isinstance(value, str) and value.strip().endswith("%"):
+        number = normalize_float(value)
+        return None if number is None else number / 100
+    return normalize_float(value)
+
+
+def normalize_bool(value: Any) -> bool | None:
+    text = normalize_str(value)
+    if text is None:
+        return None
+    if text in {"是", "Y", "y", "yes", "true", "True", "1"}:
+        return True
+    if text in {"否", "N", "n", "no", "false", "False", "0"}:
+        return False
+    return None
+
+
+def excel_serial_to_date(value: Any) -> date:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    number = normalize_float(value)
+    if number is None:
+        raise ValueError(f"Invalid Excel date value: {value!r}")
+    return (datetime(1899, 12, 30) + timedelta(days=number)).date()
+
+
+def read_sheet_rows(path: Path, sheet_name: str) -> Iterable[dict[str, Any]]:
+    wb = load_workbook(path, read_only=True, data_only=True)
+    try:
+        ws = wb[sheet_name]
+        rows = ws.iter_rows(values_only=True)
+        headers = [str(cell).strip() if cell is not None else "" for cell in next(rows)]
+        for row in rows:
+            if row is None:
+                continue
+            values = list(row)
+            if not any(cell not in (None, "") for cell in values):
+                continue
+            yield {headers[idx]: values[idx] if idx < len(values) else None for idx in range(len(headers))}
+    finally:
+        wb.close()
+
+
+def import_scope(session: Session) -> int:
+    session.exec(delete(SKUScope))
+    count = 0
+    for row in read_sheet_rows(SCOPE_FILE, "Sheet1"):
+        sku = normalize_str(row.get("在售SKU"))
+        if not sku:
+            continue
+        session.add(
+            SKUScope(
+                sales_code=normalize_str(row.get("销售编号")),
+                sku=sku,
+                category_detail=normalize_str(row.get("运营类目细分")),
+                category_level_1_cn=normalize_str(row.get("一级类目%中文名称")),
+                category_rule_new=normalize_str(row.get("新规则运营类目")),
+                category_level_2=normalize_str(row.get("二级类目")),
+                product_name=normalize_str(row.get("中文名称")),
+                owner=normalize_str(row.get("分析分配")),
+                is_active=True,
+            )
+        )
+        count += 1
+    return count
+
+
+def import_restrictions(session: Session) -> int:
+    session.exec(delete(SKURestriction))
+    count = 0
+    for row in read_sheet_rows(RESTRICTION_FILE, "Sheet1"):
+        sku = normalize_str(row.get("在售SKU"))
+        if not sku:
+            continue
+        session.add(
+            SKURestriction(
+                sales_code=normalize_str(row.get("ebay编码")),
+                sku=sku,
+                restriction_type="no_follow_price",
+                reason="亏本强制涨价名单",
+                is_active=True,
+            )
+        )
+        count += 1
+    return count
+
+
+def import_pw_snapshots(session: Session) -> int:
+    session.exec(delete(PWSnapshot))
+    count = 0
+    for row in read_sheet_rows(PW_FILE, "EbayPW分析"):
+        sku = normalize_str(row.get("在售SKU"))
+        sales_code = normalize_str(row.get("销售编号"))
+        competitor_type = normalize_str(row.get("竞品类型"))
+        stat_raw = row.get("统计时间")
+        if not sku or not sales_code or not competitor_type or stat_raw in (None, ""):
+            continue
+
+        session.add(
+            PWSnapshot(
+                stat_date=excel_serial_to_date(stat_raw),
+                stat_datetime_raw=normalize_str(stat_raw),
+                sales_code=sales_code,
+                sku=sku,
+                analyst=normalize_str(row.get("分析人")),
+                researcher=normalize_str(row.get("调研人")),
+                team=normalize_str(row.get("运营小组")),
+                product_name=normalize_str(row.get("中文名称")),
+                competitor_type=competitor_type,
+                my_price=normalize_float(row.get("在售最低价（含运费）")),
+                my_price_max=normalize_float(row.get("在售最高价（含运费）")),
+                is_loss=normalize_bool(row.get("是否亏本")),
+                stock=normalize_float(row.get("可卖库存")),
+                stock_week_us=normalize_float(row.get("美国库存可售周")),
+                stock_week_total=normalize_float(row.get("美国+海上库存可售周")),
+                my_sales_7d=normalize_float(row.get("近7日自店销量")),
+                competitor_sales_7d=normalize_float(row.get("近7日对手销量")),
+                my_share_7d=normalize_ratio(row.get("近7日自店市占比")),
+                is_top_sales=normalize_bool(row.get("是否销量第一")),
+                issue_tag=normalize_str(row.get("问题标签")),
+                market_low_price=normalize_float(row.get("近7天市场最低价-价格")),
+                market_low_sales=normalize_float(row.get("近7天市场最低价-销量")),
+                market_low_item_id=normalize_str(row.get("近7天市场最低价-链接")),
+                market_low_name=normalize_str(row.get("近7天市场最低价-店铺名")),
+                low_price=normalize_float(row.get("近7天出单最低价-价格")),
+                low_sales=normalize_float(row.get("近7天出单最低价-销量")),
+                low_item_id=normalize_str(row.get("近7天出单最低价-链接")),
+                low_name=normalize_str(row.get("近7天出单最低价-店铺名")),
+                best_price=normalize_float(row.get("近7天出单最好-价格")),
+                best_sales=normalize_float(row.get("近7天出单最好-销量")),
+                best_item_id=normalize_str(row.get("近7天出单最好-链接")),
+                best_name=normalize_str(row.get("近7天出单最好-店铺名")),
+            )
+        )
+        count += 1
+    return count
+
+
+def reset_recommendations(session: Session) -> int:
+    rows = session.exec(select(Recommendation)).all()
+    count = len(rows)
+    if count:
+        session.exec(delete(Recommendation))
+    return count
+
+
+def run_import() -> list[ImportStats]:
+    create_db_and_tables()
+    with Session(engine) as session:
+        recommendation_rows = reset_recommendations(session)
+        scope_rows = import_scope(session)
+        restriction_rows = import_restrictions(session)
+        snapshot_rows = import_pw_snapshots(session)
+        session.commit()
+    return [
+        ImportStats("recommendation", recommendation_rows),
+        ImportStats("sku_scope", scope_rows),
+        ImportStats("sku_restriction", restriction_rows),
+        ImportStats("pw_snapshot", snapshot_rows),
+    ]
+
+
+if __name__ == "__main__":
+    stats = run_import()
+    print(f"database: {DB_PATH}")
+    for item in stats:
+        print(f"{item.table}: {item.rows}")
