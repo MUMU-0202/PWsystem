@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from statistics import mean
+from collections import defaultdict
+from statistics import mean, median
 
 from sqlmodel import Session, select
 
-from app.db.models import PWSnapshot, SKURestriction, SKUScope
+from app.db.models import PWSnapshot, SKUOperationLog, SKURestriction, SKUScope
 from app.db.session import engine
 
 
@@ -23,16 +24,36 @@ def format_percent(value: float | None) -> str | None:
     return f"{value * 100:.2f}%"
 
 
-def _latest_direct_snapshots(session: Session) -> dict[str, PWSnapshot]:
-    snapshots = session.exec(
+def _direct_snapshots(session: Session) -> list[PWSnapshot]:
+    return session.exec(
         select(PWSnapshot)
         .where(PWSnapshot.competitor_type == DIRECT_COMPETITOR)
-        .order_by(PWSnapshot.stat_date.desc(), PWSnapshot.id.desc())
+        .order_by(PWSnapshot.stat_date.asc(), PWSnapshot.id.asc())
     ).all()
+
+
+def _latest_direct_snapshots(snapshots: list[PWSnapshot]) -> dict[str, PWSnapshot]:
     latest_by_sku: dict[str, PWSnapshot] = {}
-    for snapshot in snapshots:
+    for snapshot in reversed(snapshots):
         latest_by_sku.setdefault(snapshot.sku, snapshot)
     return latest_by_sku
+
+
+def _trend_series_by_sku(snapshots: list[PWSnapshot], points: int = 7) -> dict[str, dict[str, list[float | int | None]]]:
+    grouped: dict[str, list[PWSnapshot]] = defaultdict(list)
+    for snapshot in snapshots:
+        grouped[snapshot.sku].append(snapshot)
+
+    trends: dict[str, dict[str, list[float | int | None]]] = {}
+    for sku, items in grouped.items():
+        recent = items[-points:]
+        trends[sku] = {
+            "近七天我方价格趋势": [item.my_price for item in recent],
+            "近七天我方销量趋势": [format_int(item.my_sales_7d) for item in recent],
+            "近七天对手销量趋势": [format_int(item.competitor_sales_7d) for item in recent],
+            "近七天出单最好价趋势": [item.best_price for item in recent],
+        }
+    return trends
 
 
 def get_rule_status(latest: PWSnapshot | None, restricted: bool) -> str:
@@ -142,13 +163,24 @@ def get_dashboard_rows(limit: int = 500) -> list[dict]:
                 select(SKURestriction).where(SKURestriction.is_active.is_(True))
             ).all()
         }
-        latest_by_sku = _latest_direct_snapshots(session)
+        snapshots = _direct_snapshots(session)
+        latest_by_sku = _latest_direct_snapshots(snapshots)
+        trends_by_sku = _trend_series_by_sku(snapshots, points=7)
 
         rows: list[dict] = []
         for scope in scope_rows[:limit]:
             snapshot = latest_by_sku.get(scope.sku)
             restricted = scope.sku in restricted_skus
             recommendation = build_recommendation(snapshot, restricted)
+            trend = trends_by_sku.get(
+                scope.sku,
+                {
+                    "近七天我方价格趋势": [],
+                    "近七天我方销量趋势": [],
+                    "近七天对手销量趋势": [],
+                    "近七天出单最好价趋势": [],
+                },
+            )
             rows.append(
                 {
                     "规则状态": get_rule_status(snapshot, restricted),
@@ -175,6 +207,10 @@ def get_dashboard_rows(limit: int = 500) -> list[dict]:
                     "出单最好ItemID": None if snapshot is None else snapshot.best_item_id,
                     "出单最好名称": None if snapshot is None else snapshot.best_name,
                     "统计日期": None if snapshot is None else snapshot.stat_date.isoformat(),
+                    "近七天我方价格趋势": trend["近七天我方价格趋势"],
+                    "近七天我方销量趋势": trend["近七天我方销量趋势"],
+                    "近七天对手销量趋势": trend["近七天对手销量趋势"],
+                    "近七天出单最好价趋势": trend["近七天出单最好价趋势"],
                 }
             )
         return rows
@@ -296,3 +332,161 @@ def get_sku_detail(sku: str, history_limit: int = 14) -> dict | None:
             "market_status": get_market_status(latest),
             "inventory_status": get_inventory_status(latest),
         }
+
+
+def get_filtered_overview(skus: list[str], history_limit: int = 14) -> dict | None:
+    if not skus:
+        return None
+
+    with Session(engine) as session:
+        snapshots = session.exec(
+            select(PWSnapshot)
+            .where(
+                PWSnapshot.sku.in_(skus),
+                PWSnapshot.competitor_type == DIRECT_COMPETITOR,
+            )
+            .order_by(PWSnapshot.stat_date.asc(), PWSnapshot.id.asc())
+        ).all()
+
+    if not snapshots:
+        return {
+            "summary": {
+                "sku_count": len(skus),
+                "avg_price": None,
+                "median_price": None,
+                "total_my_sales": 0,
+                "total_competitor_sales": 0,
+                "overall_share": None,
+                "loss_count": 0,
+                "inventory_tight_count": 0,
+            },
+            "history_rows": [],
+        }
+
+    latest_by_sku = _latest_direct_snapshots(snapshots)
+    latest_items = [latest_by_sku[sku] for sku in skus if sku in latest_by_sku]
+
+    latest_prices = [item.my_price for item in latest_items if item.my_price is not None]
+    latest_my_sales = [item.my_sales_7d for item in latest_items if item.my_sales_7d is not None]
+    latest_competitor_sales = [item.competitor_sales_7d for item in latest_items if item.competitor_sales_7d is not None]
+
+    total_my_sales = sum(latest_my_sales)
+    total_competitor_sales = sum(latest_competitor_sales)
+    total_market_sales = total_my_sales + total_competitor_sales
+
+    grouped_by_date: dict = defaultdict(list)
+    for snapshot in snapshots:
+        grouped_by_date[snapshot.stat_date].append(snapshot)
+
+    history_rows: list[dict] = []
+    for stat_date in sorted(grouped_by_date.keys())[-history_limit:]:
+        items = grouped_by_date[stat_date]
+        price_values = [item.my_price for item in items if item.my_price is not None]
+        best_price_values = [item.best_price for item in items if item.best_price is not None]
+        inventory_values = [item.stock_week_us for item in items if item.stock_week_us is not None]
+        my_sales_values = [item.my_sales_7d for item in items if item.my_sales_7d is not None]
+        competitor_sales_values = [item.competitor_sales_7d for item in items if item.competitor_sales_7d is not None]
+
+        day_my_sales = sum(my_sales_values)
+        day_competitor_sales = sum(competitor_sales_values)
+        denominator = day_my_sales + day_competitor_sales
+
+        history_rows.append(
+            {
+                "统计日期": stat_date.isoformat(),
+                "平均价格": None if not price_values else round(mean(price_values), 2),
+                "中位价格": None if not price_values else round(median(price_values), 2),
+                "我方总销量7d": int(round(day_my_sales)),
+                "对手总销量7d": int(round(day_competitor_sales)),
+                "整体市占比": None if denominator == 0 else day_my_sales / denominator,
+                "平均库存周数(美国)": None if not inventory_values else round(mean(inventory_values), 2),
+                "出单最好均价": None if not best_price_values else round(mean(best_price_values), 2),
+            }
+        )
+
+    return {
+        "summary": {
+            "sku_count": len(skus),
+            "avg_price": None if not latest_prices else round(mean(latest_prices), 2),
+            "median_price": None if not latest_prices else round(median(latest_prices), 2),
+            "total_my_sales": int(round(total_my_sales)),
+            "total_competitor_sales": int(round(total_competitor_sales)),
+            "overall_share": None if total_market_sales == 0 else total_my_sales / total_market_sales,
+            "loss_count": sum(1 for item in latest_items if item.is_loss),
+            "inventory_tight_count": sum(
+                1
+                for item in latest_items
+                if item.stock_week_us is not None and item.stock_week_us < 3
+            ),
+        },
+        "history_rows": history_rows,
+    }
+
+
+def create_operation_log(
+    *,
+    sku: str,
+    sales_code: str | None,
+    stat_date,
+    operation_type: str,
+    operation_result: str,
+    operator: str | None,
+    note: str | None,
+    current_price: float | None,
+    suggested_price: float | None,
+    is_loss: bool | None,
+    rule_status: str | None,
+    market_status: str | None,
+    inventory_status: str | None,
+    recommendation_action: str | None,
+) -> SKUOperationLog:
+    with Session(engine) as session:
+        log = SKUOperationLog(
+            sku=sku,
+            sales_code=sales_code,
+            stat_date=stat_date,
+            operation_type=operation_type,
+            operation_result=operation_result,
+            operator=operator,
+            note=note,
+            current_price=current_price,
+            suggested_price=suggested_price,
+            is_loss=is_loss,
+            rule_status=rule_status,
+            market_status=market_status,
+            inventory_status=inventory_status,
+            recommendation_action=recommendation_action,
+        )
+        session.add(log)
+        session.commit()
+        session.refresh(log)
+        return log
+
+
+def get_operation_logs(sku: str, limit: int = 10) -> list[dict]:
+    with Session(engine) as session:
+        logs = session.exec(
+            select(SKUOperationLog)
+            .where(SKUOperationLog.sku == sku)
+            .order_by(SKUOperationLog.created_at.desc(), SKUOperationLog.id.desc())
+        ).all()
+
+    result: list[dict] = []
+    for item in logs[:limit]:
+        result.append(
+            {
+                "记录时间": item.created_at.strftime("%Y-%m-%d %H:%M:%S"),
+                "操作类型": item.operation_type,
+                "操作结果": item.operation_result,
+                "操作人": item.operator or "-",
+                "建议动作": item.recommendation_action or "-",
+                "规则状态": item.rule_status or "-",
+                "市场状态": item.market_status or "-",
+                "库存状态": item.inventory_status or "-",
+                "当前价格": item.current_price,
+                "建议价格": item.suggested_price,
+                "是否亏本": "-" if item.is_loss is None else ("是" if item.is_loss else "否"),
+                "备注": item.note or "",
+            }
+        )
+    return result

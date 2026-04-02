@@ -132,3 +132,29 @@ class Recommendation(SQLModel, table=True):
 
     created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
     updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class SKUOperationLog(SQLModel, table=True):
+    __tablename__ = "sku_operation_log"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+
+    sku: str = Field(index=True)
+    sales_code: Optional[str] = Field(default=None, index=True)
+    stat_date: Optional[date] = Field(default=None, index=True)
+
+    operation_type: str = Field(index=True)
+    operation_result: str = Field(index=True)
+    operator: Optional[str] = Field(default=None, index=True)
+    note: Optional[str] = Field(default=None)
+
+    current_price: Optional[float] = Field(default=None)
+    suggested_price: Optional[float] = Field(default=None)
+    is_loss: Optional[bool] = Field(default=None)
+
+    rule_status: Optional[str] = Field(default=None)
+    market_status: Optional[str] = Field(default=None)
+    inventory_status: Optional[str] = Field(default=None)
+    recommendation_action: Optional[str] = Field(default=None)
+
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
