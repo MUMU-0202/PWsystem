@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import html
+import json
+import re
 import sys
 from pathlib import Path
 
@@ -25,11 +28,11 @@ st.set_page_config(page_title="PW 调价工作台", layout="wide")
 create_db_and_tables()
 
 DEFAULT_FILTERS = {
-    "filter_rule": "全部",
-    "filter_market": "全部",
-    "filter_inventory": "全部",
-    "filter_action": "全部",
-    "filter_owner": "全部",
+    "filter_rule": [],
+    "filter_market": [],
+    "filter_inventory": [],
+    "filter_action": [],
+    "filter_owner": [],
     "filter_keyword": "",
     "filter_only_issue": False,
     "detail_range": "近两周",
@@ -175,6 +178,62 @@ def render_recommendation_card(recommendation: dict) -> None:
     st.info(recommendation["reason"])
 
 
+def format_competitor_summary(name: str | None, item_id: str | None, price: float | None, sales: float | int | None) -> str | None:
+    if not any([name, item_id, price is not None, sales is not None]):
+        return None
+    display_name = name or "-"
+    display_item_id = item_id or "-"
+    display_price = "-" if price is None else f"{price:.2f}"
+    display_sales = display_int(sales)
+    return f"{display_name}-{display_item_id}-{display_price}-{display_sales}"
+
+
+def render_copyable_competitor_info(label: str, value: str | None, element_id: str) -> None:
+    st.markdown(f"**{label}**")
+    if not value:
+        st.write("暂无直接竞品数据")
+        return
+
+    text_col, button_col = st.columns([8, 1])
+    with text_col:
+        st.code(value, language=None)
+    with button_col:
+        escaped_value = html.escape(value)
+        js_value = json.dumps(value)
+        st.markdown(
+            f"""
+            <div style="padding-top: 0.25rem;">
+              <button
+                id="{element_id}"
+                onclick='navigator.clipboard.writeText({js_value}); this.innerText="已复制"; setTimeout(() => this.innerText="复制", 1200);'
+                style="
+                  width: 100%;
+                  border: 1px solid rgba(148,163,184,0.4);
+                  border-radius: 0.5rem;
+                  background: rgba(15,23,42,0.02);
+                  padding: 0.35rem 0.5rem;
+                  cursor: pointer;
+                "
+                title="{escaped_value}"
+              >复制</button>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+
+def parse_search_terms(raw_text: str) -> list[str]:
+    tokens = [part.strip() for part in re.split(r"[\n,，;；]+", raw_text) if part.strip()]
+    unique_terms: list[str] = []
+    seen: set[str] = set()
+    for token in tokens:
+        normalized = token.lower()
+        if normalized not in seen:
+            seen.add(normalized)
+            unique_terms.append(token)
+    return unique_terms
+
+
 def build_overview_price_chart(history_rows: list[dict], uirevision_key: str) -> go.Figure:
     fig = go.Figure()
     dates = [row["统计日期"] for row in history_rows]
@@ -250,8 +309,19 @@ def build_overview_sales_chart(history_rows: list[dict], uirevision_key: str) ->
         title="筛选结果销量与市占总览",
         legend={"orientation": "h", "y": 1.1},
         barmode="group",
-        yaxis={"title": "销量总和", "rangemode": "tozero"},
-        yaxis2={"title": "整体市占比(%)", "overlaying": "y", "side": "right"},
+        yaxis={
+            "title": "销量总和",
+            "rangemode": "tozero",
+            "showgrid": True,
+            "gridcolor": "rgba(148,163,184,0.25)",
+        },
+        yaxis2={
+            "title": "整体市占比(%)",
+            "overlaying": "y",
+            "side": "right",
+            "tickmode": "sync",
+            "showgrid": False,
+        },
         uirevision=uirevision_key,
     )
     return fig
@@ -261,10 +331,10 @@ all_rows = get_dashboard_rows(limit=5000)
 
 with st.sidebar:
     st.subheader("筛选")
-    rule_options = ["全部"] + sorted({row["规则状态"] for row in all_rows})
-    market_options = ["全部"] + sorted({row["市场状态"] for row in all_rows})
-    inventory_options = ["全部"] + sorted({row["库存状态"] for row in all_rows})
-    action_options = ["全部"] + sorted({row["建议动作"] for row in all_rows})
+    rule_options = sorted({row["规则状态"] for row in all_rows})
+    market_options = sorted({row["市场状态"] for row in all_rows})
+    inventory_options = sorted({row["库存状态"] for row in all_rows})
+    action_options = sorted({row["建议动作"] for row in all_rows})
     owners = sorted({row["负责人"] for row in all_rows if row["负责人"]})
     for key, value in DEFAULT_FILTERS.items():
         st.session_state.setdefault(key, value)
@@ -274,30 +344,44 @@ with st.sidebar:
             st.session_state[key] = value
         st.rerun()
 
-    selected_rule = st.selectbox("规则状态", rule_options, key="filter_rule")
-    selected_market = st.selectbox("市场状态", market_options, key="filter_market")
-    selected_inventory = st.selectbox("库存状态", inventory_options, key="filter_inventory")
-    selected_action = st.selectbox("建议动作", action_options, key="filter_action")
-    selected_owner = st.selectbox("负责人", ["全部"] + owners, key="filter_owner")
-    keyword = st.text_input("搜索 SKU / 中文名称", key="filter_keyword")
+    filter_col1, filter_col2 = st.columns(2)
+    with filter_col1:
+        selected_rule = st.multiselect("规则状态", rule_options, key="filter_rule")
+        selected_inventory = st.multiselect("库存状态", inventory_options, key="filter_inventory")
+        selected_owner = st.multiselect("负责人", owners, key="filter_owner")
+    with filter_col2:
+        selected_market = st.multiselect("市场状态", market_options, key="filter_market")
+        selected_action = st.multiselect("建议动作", action_options, key="filter_action")
+    keyword = st.text_area(
+        "搜索 SKU / 中文名称",
+        key="filter_keyword",
+        height=90,
+        placeholder="支持单关键词搜索，也支持批量粘贴 SKU。\n可使用换行、逗号、分号分隔。",
+    )
     only_issue = st.checkbox("只看有问题标签", key="filter_only_issue")
 
 
 def row_matches(row: dict) -> bool:
-    if selected_rule != "全部" and row["规则状态"] != selected_rule:
+    if selected_rule and row["规则状态"] not in selected_rule:
         return False
-    if selected_market != "全部" and row["市场状态"] != selected_market:
+    if selected_market and row["市场状态"] not in selected_market:
         return False
-    if selected_inventory != "全部" and row["库存状态"] != selected_inventory:
+    if selected_inventory and row["库存状态"] not in selected_inventory:
         return False
-    if selected_action != "全部" and row["建议动作"] != selected_action:
+    if selected_action and row["建议动作"] not in selected_action:
         return False
-    if selected_owner != "全部" and row["负责人"] != selected_owner:
+    if selected_owner and row["负责人"] not in selected_owner:
         return False
     if keyword.strip():
-        text = keyword.strip().lower()
-        if text not in str(row["SKU"]).lower() and text not in str(row["中文名称"]).lower():
-            return False
+        terms = parse_search_terms(keyword.strip())
+        if len(terms) <= 1:
+            text = terms[0].lower() if terms else keyword.strip().lower()
+            if text not in str(row["SKU"]).lower() and text not in str(row["中文名称"]).lower():
+                return False
+        else:
+            normalized_terms = {term.lower() for term in terms}
+            if str(row["SKU"]).lower() not in normalized_terms:
+                return False
     if only_issue and not row["问题标签"]:
         return False
     return True
@@ -334,24 +418,19 @@ else:
     if "selected_sku" not in st.session_state or st.session_state["selected_sku"] not in sku_options:
         st.session_state["selected_sku"] = sku_options[0]
 
-    detail_mode_left, detail_mode_right = st.columns([4, 1.3])
-    with detail_mode_right:
+    with st.sidebar:
+        st.markdown("---")
+        st.subheader("详情定位")
         detail_mode = st.radio(
             "详情视图",
             ["单SKU详情", "筛选结果总览"],
             key="detail_mode",
-            horizontal=True,
-            label_visibility="collapsed",
         )
-
-    detail_top_left, detail_top_right = st.columns([2, 1])
-    with detail_top_left:
         if detail_mode == "单SKU详情":
             selected_sku = st.selectbox("选择一个 SKU 查看详情", sku_options, key="selected_sku")
         else:
             st.text_input("当前筛选SKU范围", value=f"{len(sku_options)} 个 SKU", disabled=True)
             selected_sku = st.session_state["selected_sku"]
-    with detail_top_right:
         range_label = st.selectbox("趋势范围", ["近一周", "近两周", "近四周"], key="detail_range")
 
     history_limit = {"近一周": 7, "近两周": 14, "近四周": 28}[range_label]
@@ -435,24 +514,32 @@ else:
 
             left, right = st.columns(2)
             with left:
-                st.markdown("**出单最低价对手**")
-                if latest is None:
-                    st.write("暂无直接竞品数据")
-                else:
-                    st.write(f"价格: {latest.low_price}")
-                    st.write(f"销量: {display_int(latest.low_sales)}")
-                    st.write(f"Item ID: {latest.low_item_id}")
-                    st.write(f"名称: {latest.low_name}")
+                render_copyable_competitor_info(
+                    "出单最低价对手",
+                    None
+                    if latest is None
+                    else format_competitor_summary(
+                        latest.low_name,
+                        latest.low_item_id,
+                        latest.low_price,
+                        latest.low_sales,
+                    ),
+                    element_id=f"copy-low-{selected_sku}",
+                )
 
             with right:
-                st.markdown("**出单最好对手**")
-                if latest is None:
-                    st.write("暂无直接竞品数据")
-                else:
-                    st.write(f"价格: {latest.best_price}")
-                    st.write(f"销量: {display_int(latest.best_sales)}")
-                    st.write(f"Item ID: {latest.best_item_id}")
-                    st.write(f"名称: {latest.best_name}")
+                render_copyable_competitor_info(
+                    "出单最好对手",
+                    None
+                    if latest is None
+                    else format_competitor_summary(
+                        latest.best_name,
+                        latest.best_item_id,
+                        latest.best_price,
+                        latest.best_sales,
+                    ),
+                    element_id=f"copy-best-{selected_sku}",
+                )
 
             if history_rows:
                 chart1, chart2 = st.columns(2)

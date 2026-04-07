@@ -158,3 +158,27 @@ class SKUOperationLog(SQLModel, table=True):
     recommendation_action: Optional[str] = Field(default=None)
 
     created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+
+
+class SKUListing(SQLModel, table=True):
+    __tablename__ = "sku_listing"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+
+    sku: str = Field(index=True)
+    item_id: str = Field(index=True)
+    store_name: Optional[str] = Field(default=None, index=True)
+
+    listing_price: Optional[float] = Field(default=None)
+    listing_title: Optional[str] = Field(default=None)
+    listing_stock: Optional[int] = Field(default=None)
+    historical_sold: Optional[int] = Field(default=None)
+    site: Optional[str] = Field(default=None)
+
+    source_file: Optional[str] = Field(default=None)
+    source_sheet: Optional[str] = Field(default=None)
+    source_date: Optional[date] = Field(default=None, index=True)
+    is_current: bool = Field(default=True, index=True)
+
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)

@@ -11,7 +11,7 @@ from typing import Any, Iterable
 from openpyxl import load_workbook
 from sqlmodel import Session, delete, select
 
-from app.db.models import PWSnapshot, Recommendation, SKURestriction, SKUScope
+from app.db.models import PWSnapshot, Recommendation, SKUListing, SKURestriction, SKUScope
 from app.db.session import DB_PATH, create_db_and_tables, engine
 
 
@@ -22,6 +22,7 @@ DEFAULT_PW_FILE = DATA_DIR / "EbayPW分析导出_近一月.xlsx"
 SCOPE_FILE = DATA_DIR / "分配表.xlsx"
 RESTRICTION_FILE = DATA_DIR / "亏本强制涨价.xlsx"
 STATE_FILE = DATA_DIR / "import_state.json"
+TRACKING_FILE_GLOB = "1-运营跟踪表 *.xlsx"
 
 
 @dataclass
@@ -57,6 +58,13 @@ def normalize_ratio(value: Any) -> float | None:
         number = normalize_float(value)
         return None if number is None else number / 100
     return normalize_float(value)
+
+
+def normalize_int(value: Any) -> int | None:
+    number = normalize_float(value)
+    if number is None:
+        return None
+    return int(round(number))
 
 
 def normalize_bool(value: Any) -> bool | None:
@@ -131,6 +139,51 @@ def discover_latest_pw_file() -> Path:
     if not candidates:
         raise FileNotFoundError("未找到可导入的 PW Excel 文件。")
     return max(candidates, key=lambda path: path.stat().st_mtime)
+
+
+def discover_latest_tracking_file() -> Path | None:
+    candidates = list(DATA_DIR.glob(TRACKING_FILE_GLOB))
+    if not candidates:
+        return None
+    return max(candidates, key=lambda path: path.stat().st_mtime)
+
+
+def find_tracking_sheet_name(path: Path) -> str | None:
+    workbook = load_workbook(path, read_only=True, data_only=True)
+    try:
+        for sheet_name in workbook.sheetnames:
+            normalized = sheet_name.replace(" ", "").lower()
+            if "dc记录" in sheet_name or "dc" in normalized:
+                return sheet_name
+        return workbook.sheetnames[3] if len(workbook.sheetnames) >= 4 else None
+    finally:
+        workbook.close()
+
+
+def iter_tracking_rows(path: Path, sheet_name: str) -> Iterable[dict[str, Any]]:
+    workbook = load_workbook(path, read_only=True, data_only=True)
+    try:
+        sheet = workbook[sheet_name]
+        rows = sheet.iter_rows(values_only=True)
+        next(rows, None)
+        for row in rows:
+            if row is None:
+                continue
+            values = list(row)
+            if not any(cell not in (None, "") for cell in values):
+                continue
+            yield {
+                "sku": normalize_str(values[5] if len(values) > 5 else None),
+                "item_id": normalize_str(values[6] if len(values) > 6 else None),
+                "store_name": normalize_str(values[7] if len(values) > 7 else None),
+                "listing_stock": normalize_int(values[12] if len(values) > 12 else None),
+                "historical_sold": normalize_int(values[13] if len(values) > 13 else None),
+                "listing_price": normalize_float(values[14] if len(values) > 14 else None),
+                "listing_title": normalize_str(values[15] if len(values) > 15 else None),
+                "site": normalize_str(values[16] if len(values) > 16 else None),
+            }
+    finally:
+        workbook.close()
 
 
 def import_scope(session: Session) -> int:
@@ -249,6 +302,69 @@ def import_pw_snapshots(session: Session, pw_file: Path) -> int:
     return count
 
 
+def import_listings(session: Session, tracking_file: Path) -> int:
+    sheet_name = find_tracking_sheet_name(tracking_file)
+    if sheet_name is None:
+        return 0
+
+    scope_skus = {
+        sku
+        for sku in session.exec(
+            select(SKUScope.sku).where(SKUScope.is_active.is_(True))
+        ).all()
+        if sku
+    }
+    if not scope_skus:
+        return 0
+
+    source_date = datetime.fromtimestamp(tracking_file.stat().st_mtime).date()
+    existing_rows = session.exec(
+        select(SKUListing).where(SKUListing.sku.in_(scope_skus))
+    ).all()
+    existing_by_key = {(row.sku, row.item_id): row for row in existing_rows}
+
+    for row in existing_rows:
+        row.is_current = False
+        row.updated_at = datetime.now()
+
+    count = 0
+    seen_keys: set[tuple[str, str]] = set()
+    for row in iter_tracking_rows(tracking_file, sheet_name):
+        sku = row["sku"]
+        item_id = row["item_id"]
+        if not sku or not item_id or sku not in scope_skus:
+            continue
+
+        row_key = (sku, item_id)
+        if row_key in seen_keys:
+            continue
+        seen_keys.add(row_key)
+
+        listing = existing_by_key.get(row_key)
+        if listing is None:
+            listing = SKUListing(
+                sku=sku,
+                item_id=item_id,
+                created_at=datetime.now(),
+            )
+            session.add(listing)
+
+        listing.store_name = row["store_name"]
+        listing.listing_stock = row["listing_stock"]
+        listing.historical_sold = row["historical_sold"]
+        listing.listing_price = row["listing_price"]
+        listing.listing_title = row["listing_title"]
+        listing.site = row["site"]
+        listing.source_file = tracking_file.name
+        listing.source_sheet = sheet_name
+        listing.source_date = source_date
+        listing.is_current = True
+        listing.updated_at = datetime.now()
+        count += 1
+
+    return count
+
+
 def refresh_scope_if_changed(session: Session, state: dict[str, Any]) -> int:
     current_hash = file_hash(SCOPE_FILE)
     previous_hash = state.get("scope_file_hash")
@@ -273,6 +389,23 @@ def refresh_restrictions_if_changed(session: Session, state: dict[str, Any]) -> 
     return rows
 
 
+def refresh_listings_if_changed(session: Session, state: dict[str, Any]) -> int:
+    tracking_file = discover_latest_tracking_file()
+    if tracking_file is None:
+        return 0
+
+    current_hash = file_hash(tracking_file)
+    previous_hash = state.get("listing_file_hash")
+    if current_hash == previous_hash:
+        return 0
+
+    rows = import_listings(session, tracking_file)
+    state["listing_file_hash"] = current_hash
+    state["listing_file_name"] = tracking_file.name
+    state["listing_updated_at"] = datetime.now().isoformat(timespec="seconds")
+    return rows
+
+
 def reset_recommendations(session: Session) -> int:
     rows = session.exec(select(Recommendation)).all()
     count = len(rows)
@@ -289,6 +422,7 @@ def run_import(pw_file: Path | None = None) -> tuple[list[ImportStats], Path]:
         recommendation_rows = reset_recommendations(session)
         scope_rows = refresh_scope_if_changed(session, state)
         restriction_rows = refresh_restrictions_if_changed(session, state)
+        listing_rows = refresh_listings_if_changed(session, state)
         snapshot_rows = import_pw_snapshots(session, target_pw_file)
         session.commit()
 
@@ -301,6 +435,7 @@ def run_import(pw_file: Path | None = None) -> tuple[list[ImportStats], Path]:
             ImportStats("recommendation_reset", recommendation_rows),
             ImportStats("sku_scope_refreshed", scope_rows),
             ImportStats("sku_restriction_refreshed", restriction_rows),
+            ImportStats("sku_listing_refreshed", listing_rows),
             ImportStats("pw_snapshot_added", snapshot_rows),
         ],
         target_pw_file,
