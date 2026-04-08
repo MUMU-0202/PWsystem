@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import html
-import json
 import re
 import sys
 from pathlib import Path
@@ -16,11 +14,14 @@ if str(ROOT_DIR) not in sys.path:
 
 from app.db.session import create_db_and_tables
 from app.services.dashboard import (
+    add_sku_tag,
     create_operation_log,
+    delete_sku_tag,
     get_dashboard_rows,
     get_filtered_overview,
     get_operation_logs,
     get_sku_detail,
+    get_sku_tags,
 )
 
 
@@ -32,6 +33,7 @@ DEFAULT_FILTERS = {
     "filter_market": [],
     "filter_inventory": [],
     "filter_action": [],
+    "filter_label": [],
     "filter_owner": [],
     "filter_keyword": "",
     "filter_only_issue": False,
@@ -188,38 +190,26 @@ def format_competitor_summary(name: str | None, item_id: str | None, price: floa
     return f"{display_name}-{display_item_id}-{display_price}-{display_sales}"
 
 
-def render_copyable_competitor_info(label: str, value: str | None, element_id: str) -> None:
+def ebay_item_url(item_id: str | None) -> str | None:
+    if not item_id:
+        return None
+    return f"https://www.ebay.com/itm/XXX/{item_id}"
+
+
+def render_competitor_info(label: str, value: str | None, item_id: str | None) -> None:
     st.markdown(f"**{label}**")
     if not value:
         st.write("暂无直接竞品数据")
         return
 
-    text_col, button_col = st.columns([8, 1])
+    link = ebay_item_url(item_id)
+    text_col, action_col = st.columns([8, 1])
     with text_col:
         st.code(value, language=None)
-    with button_col:
-        escaped_value = html.escape(value)
-        js_value = json.dumps(value)
-        st.markdown(
-            f"""
-            <div style="padding-top: 0.25rem;">
-              <button
-                id="{element_id}"
-                onclick='navigator.clipboard.writeText({js_value}); this.innerText="已复制"; setTimeout(() => this.innerText="复制", 1200);'
-                style="
-                  width: 100%;
-                  border: 1px solid rgba(148,163,184,0.4);
-                  border-radius: 0.5rem;
-                  background: rgba(15,23,42,0.02);
-                  padding: 0.35rem 0.5rem;
-                  cursor: pointer;
-                "
-                title="{escaped_value}"
-              >复制</button>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+
+    with action_col:
+        if link:
+            st.link_button("跳转", link, use_container_width=True)
 
 
 def parse_search_terms(raw_text: str) -> list[str]:
@@ -335,6 +325,7 @@ with st.sidebar:
     market_options = sorted({row["市场状态"] for row in all_rows})
     inventory_options = sorted({row["库存状态"] for row in all_rows})
     action_options = sorted({row["建议动作"] for row in all_rows})
+    label_options = sorted({row["建议标签"] for row in all_rows if row["建议标签"]})
     owners = sorted({row["负责人"] for row in all_rows if row["负责人"]})
     for key, value in DEFAULT_FILTERS.items():
         st.session_state.setdefault(key, value)
@@ -348,6 +339,7 @@ with st.sidebar:
     with filter_col1:
         selected_rule = st.multiselect("规则状态", rule_options, key="filter_rule")
         selected_inventory = st.multiselect("库存状态", inventory_options, key="filter_inventory")
+        selected_label = st.multiselect("建议标签", label_options, key="filter_label")
         selected_owner = st.multiselect("负责人", owners, key="filter_owner")
     with filter_col2:
         selected_market = st.multiselect("市场状态", market_options, key="filter_market")
@@ -370,6 +362,8 @@ def row_matches(row: dict) -> bool:
         return False
     if selected_action and row["建议动作"] not in selected_action:
         return False
+    if selected_label and row["建议标签"] not in selected_label:
+        return False
     if selected_owner and row["负责人"] not in selected_owner:
         return False
     if keyword.strip():
@@ -388,7 +382,23 @@ def row_matches(row: dict) -> bool:
 
 
 rows = [row for row in all_rows if row_matches(row)]
-rows_df = pd.DataFrame(rows)
+rows_df = pd.DataFrame(
+    [
+        {
+            key: value
+            for key, value in row.items()
+            if not key.startswith("_")
+            and key
+            not in {
+                "近七天我方价格趋势",
+                "近七天我方销量趋势",
+                "近七天对手销量趋势",
+                "近七天出单最好价趋势",
+            }
+        }
+        for row in rows
+    ]
+)
 
 header_left, header_right = st.columns([5, 1.4])
 with header_left:
@@ -402,21 +412,26 @@ st.dataframe(
     rows_df,
     width="stretch",
     hide_index=True,
-    column_config={
-        "近七天我方价格趋势": st.column_config.LineChartColumn("近七天我方价格"),
-        "近七天我方销量趋势": st.column_config.LineChartColumn("近七天我方销量"),
-        "近七天对手销量趋势": st.column_config.LineChartColumn("近七天对手销量"),
-        "近七天出单最好价趋势": st.column_config.LineChartColumn("近七天出单最好价"),
-    },
 )
 
 st.subheader("SKU 详情")
-sku_options = [row["SKU"] for row in rows]
-if not sku_options:
+detail_options = [
+    {
+        "detail_key": row["_detail_key"],
+        "label": f"{row['SKU']} | {row['销售编号'] or '-'}",
+        "sales_code": row["_detail_sales_code"],
+        "scope_sku": row["_scope_sku"],
+    }
+    for row in rows
+]
+detail_option_map = {option["detail_key"]: option for option in detail_options}
+detail_option_keys = [option["detail_key"] for option in detail_options]
+
+if not detail_option_keys:
     st.info("当前筛选条件下没有可查看的 SKU。")
 else:
-    if "selected_sku" not in st.session_state or st.session_state["selected_sku"] not in sku_options:
-        st.session_state["selected_sku"] = sku_options[0]
+    if "selected_detail_key" not in st.session_state or st.session_state["selected_detail_key"] not in detail_option_keys:
+        st.session_state["selected_detail_key"] = detail_option_keys[0]
 
     with st.sidebar:
         st.markdown("---")
@@ -427,15 +442,26 @@ else:
             key="detail_mode",
         )
         if detail_mode == "单SKU详情":
-            selected_sku = st.selectbox("选择一个 SKU 查看详情", sku_options, key="selected_sku")
+            selected_detail_key = st.selectbox(
+                "选择一个 SKU 查看详情",
+                detail_option_keys,
+                key="selected_detail_key",
+                format_func=lambda key: detail_option_map[key]["label"],
+            )
         else:
-            st.text_input("当前筛选SKU范围", value=f"{len(sku_options)} 个 SKU", disabled=True)
-            selected_sku = st.session_state["selected_sku"]
+            st.text_input("当前筛选SKU范围", value=f"{len(detail_option_keys)} 个 SKU", disabled=True)
+            selected_detail_key = st.session_state["selected_detail_key"]
         range_label = st.selectbox("趋势范围", ["近一周", "近两周", "近四周"], key="detail_range")
 
     history_limit = {"近一周": 7, "近两周": 14, "近四周": 28}[range_label]
     if detail_mode == "筛选结果总览":
-        overview = get_filtered_overview(sku_options, history_limit=history_limit)
+        overview = get_filtered_overview(
+            [
+                {"sales_code": option["sales_code"], "scope_sku": option["scope_sku"]}
+                for option in detail_options
+            ],
+            history_limit=history_limit,
+        )
         if overview is None:
             st.warning("当前筛选结果暂无可汇总的数据。")
         else:
@@ -486,7 +512,12 @@ else:
             else:
                 st.info("当前筛选结果暂无足够的历史趋势数据。")
     else:
-        detail = get_sku_detail(selected_sku, history_limit=history_limit)
+        selected_option = detail_option_map[selected_detail_key]
+        detail = get_sku_detail(
+            sales_code=selected_option["sales_code"],
+            sku=selected_option["scope_sku"],
+            history_limit=history_limit,
+        )
         if detail is None:
             st.warning("没有找到该 SKU 的详情数据。")
         else:
@@ -495,16 +526,49 @@ else:
             history_rows = detail["history_rows"]
             recommendation = detail["recommendation"]
             trend_summary = detail["trend_summary"]
+            display_sku = detail["display_sku"]
 
             info1, info2, info3, info4 = st.columns(4)
             info1.metric("规则状态", detail["rule_status"])
             info2.metric("市场状态", detail["market_status"])
             info3.metric("库存状态", detail["inventory_status"])
-            info4.metric("中文名称", scope.product_name or "-")
+            info4.metric("中文名称", latest.product_name if latest is not None and latest.product_name else (scope.product_name or "-"))
 
             base1, base2 = st.columns(2)
             base1.metric("当前SKU价格", "-" if latest is None or latest.my_price is None else f"{latest.my_price:.2f}")
             base2.metric("当前是否亏本", "-" if latest is None or latest.is_loss is None else ("是" if latest.is_loss else "否"))
+
+            st.caption(f"当前SKU：{display_sku}")
+
+            existing_tags = get_sku_tags(scope.sku)
+            tag_display_col, tag_action_col = st.columns([6, 1.2])
+            with tag_display_col:
+                tag_text = "  |  ".join(tag.tag_name for tag in existing_tags) if existing_tags else "暂无自定义标签"
+                st.caption(f"标签：{tag_text}")
+            with tag_action_col:
+                with st.popover("标签", use_container_width=True):
+                    new_tag_name = st.text_input(
+                        "新增标签",
+                        key=f"new-tag-{selected_detail_key}",
+                        placeholder="输入标签名称",
+                    )
+                    if st.button("添加", key=f"add-tag-{selected_detail_key}", width="stretch"):
+                        if new_tag_name.strip():
+                            add_sku_tag(scope.sku, new_tag_name)
+                            st.rerun()
+                        else:
+                            st.warning("请输入标签名称。")
+
+                    if existing_tags:
+                        st.markdown("**删除标签**")
+                        for tag in existing_tags:
+                            delete_col1, delete_col2 = st.columns([4, 1])
+                            with delete_col1:
+                                st.caption(tag.tag_name)
+                            with delete_col2:
+                                if st.button("删", key=f"delete-tag-{tag.id}", width="stretch"):
+                                    delete_sku_tag(tag.id)
+                                    st.rerun()
 
             render_recommendation_card(recommendation)
 
@@ -514,7 +578,7 @@ else:
 
             left, right = st.columns(2)
             with left:
-                render_copyable_competitor_info(
+                render_competitor_info(
                     "出单最低价对手",
                     None
                     if latest is None
@@ -524,11 +588,11 @@ else:
                         latest.low_price,
                         latest.low_sales,
                     ),
-                    element_id=f"copy-low-{selected_sku}",
+                    None if latest is None else latest.low_item_id,
                 )
 
             with right:
-                render_copyable_competitor_info(
+                render_competitor_info(
                     "出单最好对手",
                     None
                     if latest is None
@@ -538,28 +602,28 @@ else:
                         latest.best_price,
                         latest.best_sales,
                     ),
-                    element_id=f"copy-best-{selected_sku}",
+                    None if latest is None else latest.best_item_id,
                 )
 
             if history_rows:
                 chart1, chart2 = st.columns(2)
                 with chart1:
                     st.plotly_chart(
-                        build_price_chart(history_rows, uirevision_key=f"{selected_sku}-price"),
+                        build_price_chart(history_rows, uirevision_key=f"{selected_detail_key}-price"),
                         width="stretch",
                     )
                 with chart2:
                     st.plotly_chart(
-                        build_sales_chart(history_rows, uirevision_key=f"{selected_sku}-sales"),
+                        build_sales_chart(history_rows, uirevision_key=f"{selected_detail_key}-sales"),
                         width="stretch",
                     )
                 st.plotly_chart(
-                    build_share_chart(history_rows, uirevision_key=f"{selected_sku}-share"),
+                    build_share_chart(history_rows, uirevision_key=f"{selected_detail_key}-share"),
                     width="stretch",
                 )
 
             st.markdown("**近期操作历史记录**")
-            with st.form(f"operation-log-form-{selected_sku}", clear_on_submit=True):
+            with st.form(f"operation-log-form-{selected_detail_key}", clear_on_submit=True):
                 op_col1, op_col2 = st.columns(2)
                 with op_col1:
                     operation_type = st.selectbox("本次操作类型", ["确认涨价", "确认跟价", "继续观察", "人工判断", "驳回建议"])

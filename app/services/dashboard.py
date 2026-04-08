@@ -5,8 +5,9 @@ from statistics import mean, median
 
 from sqlmodel import Session, select
 
-from app.db.models import PWSnapshot, SKUOperationLog, SKURestriction, SKUScope
+from app.db.models import PWSnapshot, SKUOperationLog, SKURestriction, SKUScope, SKUTag
 from app.db.session import engine
+from app.decision.pricing import build_pricing_metrics, decide_pricing_action
 
 
 DIRECT_COMPETITOR = "直接竞品"
@@ -24,6 +25,14 @@ def format_percent(value: float | None) -> str | None:
     return f"{value * 100:.2f}%"
 
 
+def _scope_key(sales_code: str | None, sku: str | None) -> str | None:
+    if sales_code:
+        return f"sales_code::{sales_code}"
+    if sku:
+        return f"sku::{sku}"
+    return None
+
+
 def _direct_snapshots(session: Session) -> list[PWSnapshot]:
     return session.exec(
         select(PWSnapshot)
@@ -32,11 +41,55 @@ def _direct_snapshots(session: Session) -> list[PWSnapshot]:
     ).all()
 
 
-def _latest_direct_snapshots(snapshots: list[PWSnapshot]) -> dict[str, PWSnapshot]:
+def _latest_direct_snapshots_by_key(snapshots: list[PWSnapshot]) -> dict[str, PWSnapshot]:
+    latest_by_key: dict[str, PWSnapshot] = {}
+    for snapshot in reversed(snapshots):
+        key = _scope_key(snapshot.sales_code, snapshot.sku)
+        if key is not None:
+            latest_by_key.setdefault(key, snapshot)
+    return latest_by_key
+
+
+def _latest_direct_snapshots_by_sku(snapshots: list[PWSnapshot]) -> dict[str, PWSnapshot]:
     latest_by_sku: dict[str, PWSnapshot] = {}
     for snapshot in reversed(snapshots):
         latest_by_sku.setdefault(snapshot.sku, snapshot)
     return latest_by_sku
+
+
+def _trend_series_by_key(snapshots: list[PWSnapshot], points: int = 7) -> dict[str, dict[str, list[float | int | None]]]:
+    grouped: dict[str, list[PWSnapshot]] = defaultdict(list)
+    for snapshot in snapshots:
+        key = _scope_key(snapshot.sales_code, snapshot.sku)
+        if key is not None:
+            grouped[key].append(snapshot)
+
+    trends: dict[str, dict[str, list[float | int | None]]] = {}
+    for key, items in grouped.items():
+        recent = items[-points:]
+        trends[key] = {
+            "近七天我方价格趋势": [item.my_price for item in recent],
+            "近七天我方销量趋势": [format_int(item.my_sales_7d) for item in recent],
+            "近七天对手销量趋势": [format_int(item.competitor_sales_7d) for item in recent],
+            "近七天出单最好价趋势": [item.best_price for item in recent],
+        }
+    return trends
+
+
+def _history_by_key(snapshots: list[PWSnapshot]) -> dict[str, list[PWSnapshot]]:
+    grouped: dict[str, list[PWSnapshot]] = defaultdict(list)
+    for snapshot in snapshots:
+        key = _scope_key(snapshot.sales_code, snapshot.sku)
+        if key is not None:
+            grouped[key].append(snapshot)
+    return grouped
+
+
+def _history_by_sku(snapshots: list[PWSnapshot]) -> dict[str, list[PWSnapshot]]:
+    grouped: dict[str, list[PWSnapshot]] = defaultdict(list)
+    for snapshot in snapshots:
+        grouped[snapshot.sku].append(snapshot)
+    return grouped
 
 
 def _trend_series_by_sku(snapshots: list[PWSnapshot], points: int = 7) -> dict[str, dict[str, list[float | int | None]]]:
@@ -89,65 +142,53 @@ def get_inventory_status(latest: PWSnapshot | None) -> str:
 def build_recommendation(latest: PWSnapshot | None, restricted: bool) -> dict[str, str | float | None]:
     if latest is None:
         return {
-            "action": "建议观察",
+            "action": "观察",
             "label": "未发现直接对手",
             "reason": "当前市场未识别到明确直接对手，可继续观察我方价格、市占与销量变化。",
             "suggested_price": None,
         }
 
-    if restricted:
-        return {
-            "action": "人工判断",
-            "label": "禁止跟价",
-            "reason": "SKU 命中禁止跟价名单，不能走自动跟价流程。",
-            "suggested_price": latest.my_price,
-        }
-
-    if latest.is_loss:
-        return {
-            "action": "人工判断",
-            "label": "亏本审核",
-            "reason": "当前 SKU 处于亏本状态，建议人工审核后再决定是否调价。",
-            "suggested_price": latest.my_price,
-        }
-
-    if latest.stock_week_us is not None and latest.stock_week_us <= 3 and latest.my_price is not None:
-        suggested = round(latest.my_price * 1.05, 2)
-        return {
-            "action": "建议涨价",
-            "label": "库存保护",
-            "reason": f"美国库存周数 {latest.stock_week_us:.2f}，低于等于 3 周，优先保护利润与库存节奏。",
-            "suggested_price": suggested,
-        }
-
-    if (
-        latest.low_price is not None
-        and latest.my_price is not None
-        and latest.low_price < latest.my_price
-        and latest.my_share_7d is not None
-        and latest.my_share_7d <= 0.2
-    ):
-        suggested = round(max(latest.low_price - 0.01, 0), 2)
-        return {
-            "action": "建议跟价",
-            "label": "低市占保份额",
-            "reason": "对手价格更低，且当前市占已低于等于 20%，优先考虑保住份额。",
-            "suggested_price": suggested,
-        }
-
-    if latest.low_price is not None and latest.my_price is not None and latest.low_price < latest.my_price:
-        suggested = round(max(latest.low_price - 0.01, 0), 2)
-        return {
-            "action": "建议观察",
-            "label": "低价威胁",
-            "reason": "出现更低对手价格，但还需要结合销量与趋势继续观察。",
-            "suggested_price": suggested,
-        }
-
+    metrics = build_pricing_metrics(
+        [latest],
+        latest=latest,
+        restricted=restricted,
+        recent_action_labels=[],
+    )
+    decision = decide_pricing_action(metrics)
     return {
-        "action": "暂不调价",
-        "label": "竞争平稳",
-        "reason": "当前没有明显低价威胁，也没有库存紧张信号。",
+        "action": decision.action,
+        "label": decision.label,
+        "reason": decision.reason,
+        "suggested_price": latest.my_price,
+    }
+
+
+def build_recommendation_from_history(
+    history: list[PWSnapshot],
+    *,
+    restricted: bool,
+    recent_action_labels: list[str] | None = None,
+) -> dict[str, str | float | None]:
+    latest = history[-1] if history else None
+    if latest is None:
+        return {
+            "action": "观察",
+            "label": "未发现直接对手",
+            "reason": "当前市场未识别到明确直接对手，可继续观察我方价格、市占与销量变化。",
+            "suggested_price": None,
+        }
+
+    metrics = build_pricing_metrics(
+        history,
+        latest=latest,
+        restricted=restricted,
+        recent_action_labels=recent_action_labels or [],
+    )
+    decision = decide_pricing_action(metrics)
+    return {
+        "action": decision.action,
+        "label": decision.label,
+        "reason": decision.reason,
         "suggested_price": latest.my_price,
     }
 
@@ -155,24 +196,37 @@ def build_recommendation(latest: PWSnapshot | None, restricted: bool) -> dict[st
 def get_dashboard_rows(limit: int = 500) -> list[dict]:
     with Session(engine) as session:
         scope_rows = session.exec(
-            select(SKUScope).where(SKUScope.is_active.is_(True)).order_by(SKUScope.sku)
+            select(SKUScope).where(SKUScope.is_active.is_(True)).order_by(SKUScope.sales_code, SKUScope.sku)
         ).all()
+        restriction_rows = session.exec(
+            select(SKURestriction).where(SKURestriction.is_active.is_(True))
+        ).all()
+        restricted_sales_codes = {row.sales_code for row in restriction_rows if row.sales_code}
         restricted_skus = {
-            row.sku
-            for row in session.exec(
-                select(SKURestriction).where(SKURestriction.is_active.is_(True))
-            ).all()
+            row.sku for row in restriction_rows
         }
         snapshots = _direct_snapshots(session)
-        latest_by_sku = _latest_direct_snapshots(snapshots)
+        latest_by_key = _latest_direct_snapshots_by_key(snapshots)
+        latest_by_sku = _latest_direct_snapshots_by_sku(snapshots)
+        history_by_key = _history_by_key(snapshots)
+        history_by_sku = _history_by_sku(snapshots)
+        trends_by_key = _trend_series_by_key(snapshots, points=7)
         trends_by_sku = _trend_series_by_sku(snapshots, points=7)
 
         rows: list[dict] = []
         for scope in scope_rows[:limit]:
-            snapshot = latest_by_sku.get(scope.sku)
-            restricted = scope.sku in restricted_skus
-            recommendation = build_recommendation(snapshot, restricted)
-            trend = trends_by_sku.get(
+            scope_key = _scope_key(scope.sales_code, scope.sku)
+            snapshot = (
+                latest_by_key.get(scope_key) if scope_key is not None else None
+            ) or latest_by_sku.get(scope.sku)
+            matched_history = (history_by_key.get(scope_key) if scope_key is not None else None) or history_by_sku.get(scope.sku, [])
+            restricted = (scope.sales_code in restricted_sales_codes if scope.sales_code else False) or (
+                scope.sku in restricted_skus
+            )
+            recommendation = build_recommendation_from_history(matched_history, restricted=restricted)
+            trend = (
+                trends_by_key.get(scope_key) if scope_key is not None else None
+            ) or trends_by_sku.get(
                 scope.sku,
                 {
                     "近七天我方价格趋势": [],
@@ -181,15 +235,22 @@ def get_dashboard_rows(limit: int = 500) -> list[dict]:
                     "近七天出单最好价趋势": [],
                 },
             )
+            display_sku = snapshot.sku if snapshot is not None and snapshot.sku else scope.sku
+            display_name = (
+                snapshot.product_name
+                if snapshot is not None and snapshot.product_name
+                else scope.product_name
+            )
             rows.append(
                 {
                     "规则状态": get_rule_status(snapshot, restricted),
                     "市场状态": get_market_status(snapshot),
                     "库存状态": get_inventory_status(snapshot),
                     "建议动作": recommendation["action"],
+                    "建议标签": recommendation["label"],
                     "销售编号": scope.sales_code,
-                    "SKU": scope.sku,
-                    "中文名称": scope.product_name,
+                    "SKU": display_sku,
+                    "中文名称": display_name,
                     "负责人": scope.owner,
                     "当前是否亏本": None if snapshot is None or snapshot.is_loss is None else ("是" if snapshot.is_loss else "否"),
                     "当前价格": None if snapshot is None else snapshot.my_price,
@@ -211,6 +272,9 @@ def get_dashboard_rows(limit: int = 500) -> list[dict]:
                     "近七天我方销量趋势": trend["近七天我方销量趋势"],
                     "近七天对手销量趋势": trend["近七天对手销量趋势"],
                     "近七天出单最好价趋势": trend["近七天出单最好价趋势"],
+                    "_scope_sku": scope.sku,
+                    "_detail_sales_code": scope.sales_code,
+                    "_detail_key": scope.sales_code or scope.sku,
                 }
             )
         return rows
@@ -238,17 +302,28 @@ def build_trend_summary(history_rows: list[dict], latest: PWSnapshot | None, res
     if len(price_values) >= 2:
         delta = price_values[-1] - price_values[0]
         direction = "上升" if delta > 0 else "下降" if delta < 0 else "持平"
-        lines.append(f"最近 {len(price_values)} 次快照中，我方价格整体{direction}，变化 {delta:.2f}。")
+        base_price = price_values[0]
+        delta_pct = None if base_price in (None, 0) else (delta / base_price) * 100
+        if delta_pct is None:
+            lines.append(f"最近 {len(price_values)} 次快照中，我方价格整体{direction}，变化 {delta:.2f} 美金。")
+        else:
+            lines.append(
+                f"最近 {len(price_values)} 次快照中，我方价格整体{direction}，变化 {delta:.2f} 美金，环比{direction} {abs(delta_pct):.2f}%。"
+            )
 
     share_values = [row["市占比7d"] for row in history_rows if row["市占比7d"] is not None]
     if len(share_values) >= 2:
-        delta_pct = (share_values[-1] - share_values[0]) * 100
+        start_share = share_values[0] * 100
+        end_share = share_values[-1] * 100
+        delta_pct = end_share - start_share
         direction = "提升" if delta_pct > 0 else "回落" if delta_pct < 0 else "持平"
-        lines.append(f"市占比整体{direction}，变化 {delta_pct:.2f} 个百分点。")
+        lines.append(
+            f"市占比整体{direction}，从 {start_share:.2f}% 变为 {end_share:.2f}%，变化 {abs(delta_pct):.2f} 个百分点。"
+        )
 
     my_sales = [row["自店销量7d"] for row in history_rows if row["自店销量7d"] is not None]
     if my_sales:
-        lines.append(f"近阶段自店销量均值约为 {int(round(mean(my_sales)))}。")
+        lines.append(f"近阶段自店销量均值约为 {int(round(mean(my_sales)))} 单。")
 
     if latest.low_price is not None and latest.my_price is not None:
         gap = latest.my_price - latest.low_price
@@ -262,9 +337,9 @@ def build_trend_summary(history_rows: list[dict], latest: PWSnapshot | None, res
     if latest.best_sales is not None and latest.my_sales_7d is not None:
         sales_gap = latest.best_sales - latest.my_sales_7d
         if sales_gap > 0:
-            lines.append(f"出单最好对手销量比我方高 {int(round(sales_gap))}，值得重点盯防。")
+            lines.append(f"出单最好对手销量比我方高 {int(round(sales_gap))} 单，值得重点盯防。")
         elif sales_gap < 0:
-            lines.append(f"我方销量领先出单最好对手 {int(round(abs(sales_gap)))}。")
+            lines.append(f"我方销量领先出单最好对手 {int(round(abs(sales_gap)))} 单。")
 
     if latest.stock_week_us is not None:
         lines.append(f"当前美国库存周数为 {latest.stock_week_us:.2f}。")
@@ -272,30 +347,62 @@ def build_trend_summary(history_rows: list[dict], latest: PWSnapshot | None, res
     return lines[:6]
 
 
-def get_sku_detail(sku: str, history_limit: int = 14) -> dict | None:
+def get_sku_detail(*, sales_code: str | None = None, sku: str | None = None, history_limit: int = 14) -> dict | None:
+    if not sales_code and not sku:
+        return None
+
     with Session(engine) as session:
-        scope = session.exec(select(SKUScope).where(SKUScope.sku == sku)).first()
+        if sales_code:
+            scope = session.exec(select(SKUScope).where(SKUScope.sales_code == sales_code)).first()
+        else:
+            scope = session.exec(select(SKUScope).where(SKUScope.sku == sku)).first()
         if scope is None:
             return None
 
-        restricted = (
-            session.exec(
-                select(SKURestriction).where(
-                    SKURestriction.sku == sku,
-                    SKURestriction.is_active.is_(True),
-                )
-            ).first()
-            is not None
-        )
-
-        history = session.exec(
-            select(PWSnapshot)
-            .where(
-                PWSnapshot.sku == sku,
-                PWSnapshot.competitor_type == DIRECT_COMPETITOR,
+        if scope.sales_code:
+            restricted = (
+                session.exec(
+                    select(SKURestriction).where(
+                        SKURestriction.sales_code == scope.sales_code,
+                        SKURestriction.is_active.is_(True),
+                    )
+                ).first()
+                is not None
+            ) or (
+                session.exec(
+                    select(SKURestriction).where(
+                        SKURestriction.sku == scope.sku,
+                        SKURestriction.is_active.is_(True),
+                    )
+                ).first()
+                is not None
             )
-            .order_by(PWSnapshot.stat_date.asc(), PWSnapshot.id.asc())
-        ).all()
+            history = session.exec(
+                select(PWSnapshot)
+                .where(
+                    PWSnapshot.sales_code == scope.sales_code,
+                    PWSnapshot.competitor_type == DIRECT_COMPETITOR,
+                )
+                .order_by(PWSnapshot.stat_date.asc(), PWSnapshot.id.asc())
+            ).all()
+        else:
+            restricted = (
+                session.exec(
+                    select(SKURestriction).where(
+                        SKURestriction.sku == scope.sku,
+                        SKURestriction.is_active.is_(True),
+                    )
+                ).first()
+                is not None
+            )
+            history = session.exec(
+                select(PWSnapshot)
+                .where(
+                    PWSnapshot.sku == scope.sku,
+                    PWSnapshot.competitor_type == DIRECT_COMPETITOR,
+                )
+                .order_by(PWSnapshot.stat_date.asc(), PWSnapshot.id.asc())
+            ).all()
 
         latest = history[-1] if history else None
         history_rows = [
@@ -318,7 +425,7 @@ def get_sku_detail(sku: str, history_limit: int = 14) -> dict | None:
             for item in history[-history_limit:]
         ]
 
-        recommendation = build_recommendation(latest, restricted)
+        recommendation = build_recommendation_from_history(history, restricted=restricted)
         trend_summary = build_trend_summary(history_rows, latest, restricted)
 
         return {
@@ -331,27 +438,30 @@ def get_sku_detail(sku: str, history_limit: int = 14) -> dict | None:
             "rule_status": get_rule_status(latest, restricted),
             "market_status": get_market_status(latest),
             "inventory_status": get_inventory_status(latest),
+            "display_sku": latest.sku if latest is not None and latest.sku else scope.sku,
         }
 
 
-def get_filtered_overview(skus: list[str], history_limit: int = 14) -> dict | None:
-    if not skus:
+def get_filtered_overview(scope_refs: list[dict[str, str | None]], history_limit: int = 14) -> dict | None:
+    if not scope_refs:
         return None
 
     with Session(engine) as session:
-        snapshots = session.exec(
-            select(PWSnapshot)
-            .where(
-                PWSnapshot.sku.in_(skus),
-                PWSnapshot.competitor_type == DIRECT_COMPETITOR,
-            )
-            .order_by(PWSnapshot.stat_date.asc(), PWSnapshot.id.asc())
-        ).all()
+        all_snapshots = _direct_snapshots(session)
+
+    sales_codes = {ref["sales_code"] for ref in scope_refs if ref.get("sales_code")}
+    fallback_skus = {ref["scope_sku"] for ref in scope_refs if not ref.get("sales_code") and ref.get("scope_sku")}
+    snapshots = [
+        snapshot
+        for snapshot in all_snapshots
+        if (snapshot.sales_code in sales_codes if snapshot.sales_code else False)
+        or snapshot.sku in fallback_skus
+    ]
 
     if not snapshots:
         return {
             "summary": {
-                "sku_count": len(skus),
+                "sku_count": len(scope_refs),
                 "avg_price": None,
                 "median_price": None,
                 "total_my_sales": 0,
@@ -363,8 +473,14 @@ def get_filtered_overview(skus: list[str], history_limit: int = 14) -> dict | No
             "history_rows": [],
         }
 
-    latest_by_sku = _latest_direct_snapshots(snapshots)
-    latest_items = [latest_by_sku[sku] for sku in skus if sku in latest_by_sku]
+    latest_by_key = _latest_direct_snapshots_by_key(snapshots)
+    latest_by_sku = _latest_direct_snapshots_by_sku(snapshots)
+    latest_items: list[PWSnapshot] = []
+    for ref in scope_refs:
+        key = _scope_key(ref.get("sales_code"), ref.get("scope_sku"))
+        latest = (latest_by_key.get(key) if key is not None else None) or latest_by_sku.get(ref.get("scope_sku"))
+        if latest is not None:
+            latest_items.append(latest)
 
     latest_prices = [item.my_price for item in latest_items if item.my_price is not None]
     latest_my_sales = [item.my_sales_7d for item in latest_items if item.my_sales_7d is not None]
@@ -406,7 +522,7 @@ def get_filtered_overview(skus: list[str], history_limit: int = 14) -> dict | No
 
     return {
         "summary": {
-            "sku_count": len(skus),
+            "sku_count": len(scope_refs),
             "avg_price": None if not latest_prices else round(mean(latest_prices), 2),
             "median_price": None if not latest_prices else round(median(latest_prices), 2),
             "total_my_sales": int(round(total_my_sales)),
@@ -490,3 +606,41 @@ def get_operation_logs(sku: str, limit: int = 10) -> list[dict]:
             }
         )
     return result
+
+
+def get_sku_tags(sku: str) -> list[SKUTag]:
+    with Session(engine) as session:
+        return session.exec(
+            select(SKUTag)
+            .where(SKUTag.sku == sku)
+            .order_by(SKUTag.created_at.asc(), SKUTag.id.asc())
+        ).all()
+
+
+def add_sku_tag(sku: str, tag_name: str) -> SKUTag | None:
+    normalized = tag_name.strip()
+    if not normalized:
+        return None
+
+    with Session(engine) as session:
+        existing = session.exec(
+            select(SKUTag).where(SKUTag.sku == sku, SKUTag.tag_name == normalized)
+        ).first()
+        if existing is not None:
+            return existing
+
+        tag = SKUTag(sku=sku, tag_name=normalized)
+        session.add(tag)
+        session.commit()
+        session.refresh(tag)
+        return tag
+
+
+def delete_sku_tag(tag_id: int) -> bool:
+    with Session(engine) as session:
+        tag = session.get(SKUTag, tag_id)
+        if tag is None:
+            return False
+        session.delete(tag)
+        session.commit()
+        return True

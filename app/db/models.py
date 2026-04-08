@@ -182,3 +182,13 @@ class SKUListing(SQLModel, table=True):
 
     created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
     updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class SKUTag(SQLModel, table=True):
+    __tablename__ = "sku_tag"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+
+    sku: str = Field(index=True)
+    tag_name: str = Field(index=True)
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
