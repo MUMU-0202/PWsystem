@@ -38,16 +38,22 @@ class PWSnapshot(SQLModel, table=True):
     market_low_sales: Optional[float] = Field(default=None)
     market_low_item_id: Optional[str] = Field(default=None)
     market_low_name: Optional[str] = Field(default=None)
+    market_low_group: Optional[str] = Field(default=None)
 
     low_price: Optional[float] = Field(default=None)
     low_sales: Optional[float] = Field(default=None)
     low_item_id: Optional[str] = Field(default=None)
     low_name: Optional[str] = Field(default=None)
+    low_group: Optional[str] = Field(default=None)
 
     best_price: Optional[float] = Field(default=None)
     best_sales: Optional[float] = Field(default=None)
     best_item_id: Optional[str] = Field(default=None)
     best_name: Optional[str] = Field(default=None)
+    best_group: Optional[str] = Field(default=None)
+
+    top10_price_min: Optional[float] = Field(default=None)
+    top10_price_max: Optional[float] = Field(default=None)
 
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
@@ -179,6 +185,97 @@ class SKUListing(SQLModel, table=True):
     source_sheet: Optional[str] = Field(default=None)
     source_date: Optional[date] = Field(default=None, index=True)
     is_current: bool = Field(default=True, index=True)
+
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class SalesOrderFact(SQLModel, table=True):
+    __tablename__ = "sales_order_fact"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+
+    order_uid: str = Field(index=True)
+    buyer_id: Optional[str] = Field(default=None, index=True)
+    ship_to_state: Optional[str] = Field(default=None)
+    ship_to_zip: Optional[str] = Field(default=None)
+
+    item_id: Optional[str] = Field(default=None, index=True)
+    sku: str = Field(index=True)
+    sold_via_promoted_listings: Optional[bool] = Field(default=None)
+    quantity: Optional[int] = Field(default=None)
+
+    store_name: Optional[str] = Field(default=None, index=True)
+    actual_receipt: Optional[float] = Field(default=None)
+    sale_date: Optional[date] = Field(default=None, index=True)
+    order_status: Optional[str] = Field(default=None, index=True)
+
+    source_file: Optional[str] = Field(default=None)
+    source_sheet: Optional[str] = Field(default=None)
+
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class TrafficWeekFact(SQLModel, table=True):
+    __tablename__ = "traffic_week_fact"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+
+    week_label: str = Field(index=True)
+    item_id: str = Field(index=True)
+    sales_code: Optional[str] = Field(default=None, index=True)
+    account_name: Optional[str] = Field(default=None, index=True)
+
+    ebay_total_impressions: Optional[int] = Field(default=None)
+    quantity_sold: Optional[int] = Field(default=None)
+    top20_promoted_impressions: Optional[int] = Field(default=None)
+    top20_organic_impressions: Optional[int] = Field(default=None)
+    other_search_impressions: Optional[int] = Field(default=None)
+    total_search_impressions: Optional[int] = Field(default=None)
+    non_search_promoted_impressions: Optional[int] = Field(default=None)
+    non_search_organic_impressions: Optional[int] = Field(default=None)
+
+    promoted_onsite_impressions: Optional[int] = Field(default=None)
+    promoted_offsite_impressions: Optional[int] = Field(default=None)
+    organic_onsite_impressions: Optional[int] = Field(default=None)
+    total_page_views: Optional[int] = Field(default=None)
+    promoted_onsite_page_views: Optional[int] = Field(default=None)
+    promoted_offsite_page_views: Optional[int] = Field(default=None)
+    organic_onsite_page_views: Optional[int] = Field(default=None)
+    organic_offsite_page_views: Optional[int] = Field(default=None)
+
+    source_file: Optional[str] = Field(default=None)
+    source_sheet: Optional[str] = Field(default=None)
+
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class MarketMonthSnapshot(SQLModel, table=True):
+    __tablename__ = "market_month_snapshot"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+
+    stat_month: date = Field(index=True)
+    sales_code: Optional[str] = Field(default=None, index=True)
+    sku: str = Field(index=True)
+
+    listing_start_date: Optional[date] = Field(default=None, index=True)
+    market_volume_month: Optional[int] = Field(default=None)
+    my_volume_month: Optional[int] = Field(default=None)
+    competitor_volume_month: Optional[int] = Field(default=None)
+    my_share_month: Optional[float] = Field(default=None)
+    market_status_month: Optional[str] = Field(default=None, index=True)
+
+    stockout_days_month: Optional[int] = Field(default=None)
+    has_multi_variant_competitor: Optional[bool] = Field(default=None)
+    month_end_low_price: Optional[float] = Field(default=None)
+    avg_price_month: Optional[float] = Field(default=None)
+    competitor_revenue_month: Optional[float] = Field(default=None)
+
+    source_file: Optional[str] = Field(default=None)
+    source_sheet: Optional[str] = Field(default=None)
 
     created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
     updated_at: datetime = Field(default_factory=datetime.utcnow)

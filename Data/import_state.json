@@ -6,8 +6,18 @@
   "restriction_file_name": "亏本强制涨价.xlsx",
   "restriction_updated_at": "2026-04-07T22:57:34",
   "last_pw_file": "C:\\Users\\Ayane\\Desktop\\凌越\\pw\\Data\\EbayPW分析导出_近一月.xlsx",
-  "last_pw_imported_at": "2026-04-07T23:28:05",
+  "last_pw_imported_at": "2026-04-14T15:01:58",
   "listing_file_hash": "b83a60f8ad2294a9eade0a674db14309ceaddc674cb1a3308d0ec308f80ca9d7",
   "listing_file_name": "1-运营跟踪表 4.7.xlsx",
-  "listing_updated_at": "2026-04-07T23:28:01"
+  "listing_updated_at": "2026-04-07T23:28:01",
+  "sales_file_hash": "b1769dbb0c68317bb856df686f76532c5fcff8fdd50a70dd082f5bb2e22c06b2",
+  "sales_file_name": "总销售表2026.4月.xlsx",
+  "sales_updated_at": "2026-04-13T21:09:19",
+  "traffic_file_hash": "aaab98cc7669be6683933dd5f909aee46b0f03fee18edf65fde943a05dae0385",
+  "traffic_file_name": "新 ebay各账号周流量报告汇总-26.4.8.xlsx",
+  "traffic_updated_at": "2026-04-13T21:09:55",
+  "market_month_file_hash": "69a45468c8ba3ace6f83ddaa1f1ec377866f882f6ce08a73126c53812148a286",
+  "market_month_scope_hash": "e987281b036c9e15c087a8e87f13eea5b288a1cc5d5bc3618103ae4a8d9d0c50",
+  "market_month_file_name": "市占比结果表.xlsx",
+  "market_month_updated_at": "2026-04-14T13:22:01"
 }

@@ -224,6 +224,44 @@ def parse_search_terms(raw_text: str) -> list[str]:
     return unique_terms
 
 
+def recommendation_label_sort_key(label: str) -> tuple[int, str]:
+    ordered_prefixes = [
+        "涨价-",
+        "降价-",
+        "亏本人工判别",
+        "人工",
+        "观察-",
+        "观察",
+        "未发现直接对手",
+    ]
+    for index, prefix in enumerate(ordered_prefixes):
+        if label.startswith(prefix):
+            return (index, label)
+    return (len(ordered_prefixes), label)
+
+
+def recommendation_label_style(label: object) -> str:
+    if label is None or pd.isna(label):
+        return ""
+
+    text = str(label)
+    style_map = [
+        ("涨价-", "background-color: #dcfce7; color: #166534; font-weight: 600;"),
+        ("降价-", "background-color: #fee2e2; color: #991b1b; font-weight: 600;"),
+        ("亏本人工判别", "background-color: #ffedd5; color: #9a3412; font-weight: 600;"),
+        ("人工", "background-color: #ffedd5; color: #9a3412; font-weight: 600;"),
+        ("观察-价格已处低位", "background-color: #e0f2fe; color: #075985; font-weight: 600;"),
+        ("观察-高市占回落", "background-color: #ede9fe; color: #5b21b6; font-weight: 600;"),
+        ("观察-", "background-color: #f1f5f9; color: #334155; font-weight: 600;"),
+        ("观察", "background-color: #f8fafc; color: #475569;"),
+        ("未发现直接对手", "background-color: #f8fafc; color: #64748b;"),
+    ]
+    for prefix, style in style_map:
+        if text.startswith(prefix):
+            return style
+    return ""
+
+
 def build_overview_price_chart(history_rows: list[dict], uirevision_key: str) -> go.Figure:
     fig = go.Figure()
     dates = [row["统计日期"] for row in history_rows]
@@ -325,7 +363,10 @@ with st.sidebar:
     market_options = sorted({row["市场状态"] for row in all_rows})
     inventory_options = sorted({row["库存状态"] for row in all_rows})
     action_options = sorted({row["建议动作"] for row in all_rows})
-    label_options = sorted({row["建议标签"] for row in all_rows if row["建议标签"]})
+    label_options = sorted(
+        {row["建议标签"] for row in all_rows if row["建议标签"]},
+        key=recommendation_label_sort_key,
+    )
     owners = sorted({row["负责人"] for row in all_rows if row["负责人"]})
     for key, value in DEFAULT_FILTERS.items():
         st.session_state.setdefault(key, value)
@@ -399,6 +440,9 @@ rows_df = pd.DataFrame(
         for row in rows
     ]
 )
+rows_display = rows_df.style
+if "建议标签" in rows_df.columns:
+    rows_display = rows_display.map(recommendation_label_style, subset=["建议标签"])
 
 header_left, header_right = st.columns([5, 1.4])
 with header_left:
@@ -409,7 +453,7 @@ with header_right:
 
 st.subheader("建议列表")
 st.dataframe(
-    rows_df,
+    rows_display,
     width="stretch",
     hide_index=True,
 )
