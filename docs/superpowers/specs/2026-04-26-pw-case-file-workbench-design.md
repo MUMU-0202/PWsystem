@@ -1,340 +1,359 @@
-# PW Case-File Workbench Design
+# PW 案例卷宗式工作台设计文档
 
-Date: 2026-04-26
-Project: `pw`
-Status: Draft for user review
+日期：2026-04-26
+项目：`pw`
+状态：待用户确认
 
-## 1. Goal
+## 1. 目标
 
-Rework the current Streamlit dashboard into a more professional operations workbench without changing the backend stack or introducing a separate frontend framework.
+在不更换当前技术栈的前提下，把现有 `Streamlit` 工作台重构成一个更专业、更适合日常运营处理的内部工作台。
 
-The target experience is a "case-file" style workspace:
+目标效果不是“报表页更漂亮”，而是把页面变成一个更接近真实处理流程的工作区：
 
-- the left side helps the operator find and switch SKUs quickly
-- the right side becomes the main processing surface for one SKU at a time
-- the page should feel like an internal operations tool, not a report page
+- 左侧负责筛选、定位、切换 SKU
+- 右侧负责围绕单个 SKU 完整地看信息、做判断、查历史、写记录
+- 页面整体更像运营处理台，而不是静态分析面板
 
-This design favors information contrast, decision flow, and repeatable daily use over visual novelty.
+这次改造优先考虑：
 
-## 2. Decisions Already Made
+- 信息对照更清楚
+- 判断路径更自然
+- 高频使用时更顺手
 
-The design is based on these validated choices:
+## 2. 已确认的前提
 
-- Frontend route: keep the current Streamlit architecture
-- Visual tone: professional workbench, restrained and compact
-- Scope: change the global page framework first, not only local widgets
-- Priority: preserve information contrast above all else
-- Layout freedom: large layout changes are allowed
-- Workbench direction: use the "case-file" layout instead of a list-first dashboard
+这份设计建立在下面这些已经确认过的选择上：
 
-## 3. Non-Goals
+- 前端路线：继续保留当前 `Streamlit` 架构
+- 风格方向：专业工作台感，克制、紧凑、偏内部系统
+- 改造范围：先动全局框架，再统一局部区域
+- 核心优先级：先保证“信息对照”清楚
+- 改造力度：允许较大幅度重排页面结构
+- 页面方向：采用“案例卷宗式工作台”，而不是继续强化列表中心的报表页
 
-This phase does not:
+## 3. 这次不做什么
 
-- replace Streamlit with React, Vue, or another separate frontend
-- split the app into frontend/backend services
-- redesign pricing logic, scoring logic, or data import rules
-- add heavy third-party Streamlit UI ecosystems unless a specific native control becomes a blocker later
+这一轮不做下面这些事情：
 
-## 4. Architecture Direction
+- 不把前端改成 React、Vue 或其他单独前端框架
+- 不做前后端分离
+- 不修改价格判断逻辑、评分逻辑、导入逻辑
+- 不为了“更好看”引入一整套重型第三方 UI 体系
 
-The app remains:
+也就是说，这次的重点是：
 
-- `Streamlit` for layout, forms, and interactive controls
-- `Plotly` for charts
-- `SQLModel + SQLite` for persistence
-- small amounts of `st.markdown(..., unsafe_allow_html=True)` for visual structure where Streamlit primitives are not enough
+`在现有架构内，把页面组织方式和视觉层级做对。`
 
-No new frontend framework is required for this redesign. The intended result is a better-composed UI inside the current technical stack.
+## 4. 技术方向
 
-## 5. Global Page Structure
+当前系统继续保持：
 
-The current "stacked modules" page should be reorganized into a two-zone layout:
+- `Streamlit` 负责布局、表单、交互
+- `Plotly` 负责趋势图
+- `SQLModel + SQLite` 负责数据落库与查询
+- 必要时用少量 `st.markdown(..., unsafe_allow_html=True)` 做卡片、标签、摘要容器
 
-1. Left zone: navigation and queue
-2. Right zone: active SKU case file
+结论很明确：
 
-Recommended top-level ratio:
+这次全局前端优化，不需要引入新的前端框架。
 
-- left: narrow but always visible
-- right: dominant content surface
+## 5. 全局页面结构
 
-The right zone is the primary stage. The left zone supports discovery, filtering, and switching.
+当前页面是偏“模块堆叠”的结构，后续应改成两大区域：
 
-## 6. Left Zone Design
+1. 左侧：筛选与待处理队列
+2. 右侧：当前 SKU 的案例卷宗主区
 
-The left side should stop behaving like a wide analytical table and instead behave like a processing queue.
+整体理解方式是：
 
-### 6.1 Purpose
+- 左侧像“目录”或“待处理列表”
+- 右侧像“正在处理的单个案件正文”
 
-The left zone is responsible for only three jobs:
+右侧应该是整个页面的主舞台，左侧是导航与切换区。
 
-- filtering
-- showing the pending SKU queue
-- switching the active SKU
+## 6. 左侧区域设计
 
-### 6.2 What Stays
+左侧区域不再承担“大量分析信息展示”的职责，而是回归到它最适合的三件事：
 
-The following controls remain high priority:
+1. 筛选
+2. 展示待处理 SKU 队列
+3. 切换当前 SKU
 
-- rule status filters
-- market status filters
-- inventory status filters
-- suggestion label filters
-- owner filters
-- SKU keyword search
+### 6.1 左侧保留什么
 
-These controls should become tighter, more compact, and visually quieter than they are now.
+左侧高频筛选控件继续保留，包括：
 
-### 6.3 Queue Item Format
+- 规则状态
+- 市场状态
+- 库存状态
+- 建议标签
+- 负责人
+- SKU 搜索
 
-Each SKU item in the queue should show only the minimum information needed to decide whether to open it:
+这些控件会继续存在，但会变得更紧凑、更安静，不再抢主舞台。
+
+### 6.2 左侧队列如何展示
+
+左侧不再使用现在这种信息非常宽的建议列表逻辑，而改成“待处理队列”。
+
+每一条 SKU 只保留最关键的信息，例如：
 
 - SKU
-- sales code
-- current suggested action
-- one critical status
-- one reminder signal
+- 销售编码
+- 当前建议动作
+- 一个最关键状态
+- 一个提醒信号
 
-Example content shape:
+示例：
 
 ```text
 HLV-025
-Sales code 1947
-Action: manual review
-Signal: daily ops / low-price threat
+销售编码 1947
+建议：人工判断
+信号：日常运营 / 低价威胁
 ```
 
-### 6.4 What Leaves the Left Zone
+### 6.3 左侧弱化什么
 
-The left zone should no longer carry the burden of being the main information surface.
+左侧将不再承担下面这些内容：
 
-These should be de-emphasized or removed from the queue view:
+- 大宽表式的多列扫描
+- 详细对手列
+- 大量趋势证据列
+- 更适合在右侧单 SKU 卷宗里查看的详细内容
 
-- wide multi-column list behavior
-- detailed competitor columns
-- dense historical evidence columns
-- any content that is better understood in the right-side case file
+换句话说，左侧是“我接下来处理谁”，不是“我在这里把所有分析都看完”。
 
-## 7. Right Zone Design
+## 7. 右侧案例卷宗主区设计
 
-The right zone becomes the case file for the currently selected SKU.
+右侧是本次改造的核心。
 
-The user should be able to move through it in a stable decision order:
+用户点进某个 SKU 后，右侧应该按一个稳定的处理顺序来组织内容：
 
-1. understand the situation
-2. understand the recommendation
-3. verify evidence
-4. see prior handling
-5. write a new handling record
+1. 先知道这是个什么问题
+2. 再知道系统建议是什么
+3. 再看证据是否支撑这个建议
+4. 再看历史怎么处理过
+5. 最后留下新的处理记录
 
-### 7.1 Section Order
+所以右侧主区按下面顺序组织：
 
-The right-side information order should be:
+1. 顶部摘要层
+2. 判断层
+3. 证据层
+4. 动作层
 
-1. top summary strip
-2. decision layer
-3. evidence layer
-4. action layer
+## 8. 顶部摘要层
 
-### 7.2 Top Summary Strip
+顶部摘要层是进入一个 SKU 后最先看到的内容。
 
-This is the first thing the operator sees after opening a SKU.
+它要解决的问题是：
 
-It should contain:
+`这到底是什么情况，我应该往哪个方向先思考？`
 
-- rule status
-- market status
-- inventory status
-- current price
-- loss status
-- suggested action
-- key competitor snippet
+建议包含：
 
-This layer answers: what kind of problem is this, how urgent is it, and what direction does the system currently lean toward?
+- 规则状态
+- 市场状态
+- 库存状态
+- 当前价格
+- 是否亏本
+- 当前建议动作
+- 关键对手摘要
 
-### 7.3 Decision Layer
+这部分不追求全量信息，而是追求“一眼把当前局面看清”。
 
-This section explains the app's opinion before showing all supporting detail.
+## 9. 判断层
 
-It should contain:
+判断层负责解释：
 
-- recommendation card
-- trend summary
-- scoring model summary where applicable
+`为什么系统现在会倾向这个建议？`
 
-This layer answers: why is the workbench leaning toward this recommendation?
+建议包含：
 
-### 7.4 Evidence Layer
+- 建议卡片
+- 趋势判读摘要
+- 评分模型摘要（如保留）
 
-This section contains the detailed proof and comparison material.
+这一层是“结论解释层”，放在证据前面，让用户先理解系统的主张，再去看图和细节。
 
-It should contain:
+## 10. 证据层
 
-- price trend chart
-- sales trend chart
-- share trend chart
-- competitor information blocks
+证据层负责回答：
 
-This layer answers: what evidence supports the current read?
+`你这个判断的依据是什么？`
 
-### 7.5 Action Layer
+建议包含：
 
-This section handles history and new record entry.
+- 价格趋势图
+- 销量趋势图
+- 市占趋势图
+- 对手信息
 
-It should contain:
+这一层是“证明层”，用于支撑前面的判断层。
 
-- historical operation-tracking records
-- new operation-tracking entry form
+它仍然重要，但不应抢到顶部摘要层前面。
 
-This layer answers: what has already been done, and what should be written now?
+## 11. 动作层
 
-## 8. Operation Tracking Placement
+动作层是这套工作台和普通分析页最大的区别。
 
-The current product direction strongly suggests that operation tracking should stay attached to the active SKU rather than becoming a detached secondary page.
+它负责回答：
 
-### 8.1 Historical Tracking Records
+- 之前是怎么处理的
+- 现在应该怎么记录
 
-Historical records should remain visible in compact case cards.
+建议包含：
 
-Each card should lead with:
+- 历史运营跟踪记录
+- 新增运营跟踪记录
 
-- date
-- analyst
-- issue category
-- primary label
-- SKU analysis summary
+动作层放在右侧主区的后半段，是因为它本质上属于“处理结果留痕”，而不是最前置的信息阅读任务。
 
-Expandable detail is still valid for:
+## 12. 历史运营跟踪记录
 
-- supplemental fields
-- link / execution details
-- raw imported row data
+历史运营跟踪记录继续保留卡片式展示。
 
-### 8.2 New Tracking Entry
+每张卡片默认展示的核心内容应包括：
 
-The new entry form should remain on the same screen as history, but in the action layer rather than floating elsewhere.
+- 日期
+- 分析人
+- 问题分类
+- 产品问题标签
+- SKU 具体分析
 
-Core fields should stay concise and immediately visible:
+更详细的信息可以继续折叠，包括：
 
-- sales code
-- active SKU
-- analyst
-- submitted date
-- completed date
-- issue category
-- issue tag 1
-- SKU analysis
+- 补充信息
+- 链接 / 执行中心明细
+- 原始 A-AI 行数据
 
-Link and execution details should remain item-based and table-driven:
+这部分的目标不是铺满信息，而是让人快速回顾“这个 SKU 以前是怎么判断和处理的”。
 
-- one row per item id
-- default item ids sourced from imported listing data
-- editable execution fields per row
+## 13. 新增运营跟踪记录
 
-## 9. Interaction and State Requirements
+新增运营跟踪记录应继续和当前 SKU 绑定，而不是跳到单独页面去录。
 
-The redesign must not break the current operational rhythm.
+默认展示的核心字段保持为：
 
-Required state behavior:
+- 销售编码
+- 在售SKU-匹配
+- 分析人
+- 提交问题日期
+- 完成分析日期
+- 问题分类
+- 产品问题标签1
+- SKU具体分析
 
-- filters persist while moving through SKU details
-- the selected SKU remains stable during local interaction
-- changing chart range should not wipe queue or detail context
-- unsaved form work should not be unnecessarily cleared by nearby interactions
+链接和执行字段继续按 `item id` 一行一条来填写：
 
-Desirable but not mandatory:
+- 一行对应一个 item id
+- 默认 item id 来自之前导入的 `1-运营跟踪表`
+- 每一行可以填写执行中心和分析中心相关字段
 
-- expanded history-card detail state may reset between reruns if needed
+## 14. 状态保持要求
 
-## 10. Empty and Missing Data Handling
+新的页面结构必须保证当前已经比较顺手的交互不被打断。
 
-Because the right zone is more context-heavy, empty states need to feel intentional rather than broken.
+必须保证：
 
-Required behavior:
+- 左侧筛选条件在切换详情时不丢失
+- 当前选中的 SKU 保持稳定
+- 切换趋势范围时，不把当前页面上下文整体重置
+- 新增运营跟踪记录表单在未提交前，不应被局部刷新轻易清空
 
-- no competitor data: show explicit "no valid competitor currently detected"
-- no history records: keep the section shell and show a calm empty state
-- no item-id rows: allow manual row entry in the tracking editor
-- no trend data for one panel: isolate the empty state to that panel only
+可以接受但不是必须的：
 
-## 11. Visual Rules
+- 历史记录卡片的展开状态，在页面 rerun 后可以重新折叠
 
-The workbench should feel operational, compact, and deliberate.
+## 15. 空状态和缺数据处理
 
-### 11.1 Overall Tone
+因为右侧卷宗区更强调完整性，所以缺数据时一定要优雅降级，而不是显得像故障。
 
-- restrained colors
-- compact spacing
-- clear type hierarchy
-- stable containers
-- quiet background treatment
+需要明确处理的情况：
 
-### 11.2 Avoid
+- 没有对手数据：明确显示“当前未发现有效对手”
+- 没有历史运营记录：保留该区块，并显示空状态说明
+- 没有 item id 列表：新增记录仍允许手动补一行
+- 某张趋势图无数据：只让该图显示空状态，不影响整个卷宗区
 
-- marketing-style hero layouts
-- oversized decorative cards
-- overly rounded or soft controls
-- ornamental gradients as the main visual idea
-- long horizontal scanning surfaces where a queue + case file works better
+## 16. 视觉规则
 
-### 11.3 Encourage
+这次页面不走营销感，不走装饰感，而是走内部系统的专业感。
 
-- strong page zoning
-- compact chips and labels
-- readable but dense information groups
-- clear distinction between summary, evidence, and action sections
+### 16.1 整体氛围
 
-## 12. Implementation Boundaries
+应当体现：
 
-Allowed:
+- 克制的配色
+- 紧凑的间距
+- 清晰的文字层级
+- 稳定的区域边界
+- 明确的左右分区
 
-- Streamlit layout reorganization
-- section grouping and reordering
-- refined container styling
-- tighter typography and spacing
-- improved visual hierarchy using current controls and modest HTML/CSS
+### 16.2 要避免的东西
 
-Avoid in this phase:
+- 营销页式大横幅
+- 过度夸张的大卡片
+- 太软、太圆、太像消费产品的控件风格
+- 靠花哨渐变撑设计
+- 继续维持“所有内容都横向铺开”的大宽表阅读逻辑
 
-- replacing key interaction surfaces with a separate JS app
-- changing database schema only for cosmetic purposes
-- rewriting recommendation logic
+### 16.3 要鼓励的东西
 
-## 13. Recommended Rollout Order
+- 强分区
+- 紧凑标签
+- 适合扫描的摘要块
+- 明确区分“摘要、判断、证据、动作”
 
-Implement in this order:
+## 17. 实现边界
 
-1. new global page skeleton
-2. left queue conversion from list-first to queue-first
-3. right-side case-file ordering
-4. history and new-entry action layer polish
-5. visual pass on chips, spacing, and container hierarchy
+这一轮允许做的事情：
 
-This order reduces churn because the skeletal layout should settle before local polishing work.
+- 重新组织 Streamlit 布局
+- 重排区块顺序
+- 优化容器、间距、标题、标签体系
+- 在当前控件基础上做更清楚的视觉层级
 
-## 14. Testing and Verification
+这一轮尽量不做的事情：
 
-Verification should focus on workflow quality, not only rendering.
+- 为了视觉效果重写成单独 JS 前端
+- 为了页面外观去动数据库结构
+- 顺带修改建议逻辑、评分逻辑、导入逻辑
 
-Check these explicitly:
+## 18. 推荐实施顺序
 
-- a user can filter to a SKU and understand the active case without scanning the whole page
-- the right-side order reads naturally from summary to evidence to action
-- queue switching remains fast
-- history records still expand and show link details correctly
-- new tracking entry still saves correctly, including multi-row item-id details
-- mobile support is secondary, but desktop layout must remain coherent across normal monitor widths
+建议按下面顺序落地：
 
-## 15. Recommended Approach
+1. 先改全局骨架
+2. 再把左侧从宽表逻辑改成待处理队列逻辑
+3. 再重排右侧卷宗主区的层级顺序
+4. 再优化历史记录与新增记录这两个动作层区块
+5. 最后统一视觉细节，比如标签、标题、间距、容器关系
 
-Proceed with a full layout redesign inside the current Streamlit stack.
+这样做的原因是：
 
-Recommendation summary:
+骨架先定住，后面的局部优化才不会反复返工。
 
-- do not introduce a new frontend dependency for the overall redesign
-- keep Streamlit as the UI shell
-- move the product from "report dashboard" toward "case-file workbench"
-- make the left side a queue, and the right side a complete single-SKU decision surface
+## 19. 验证标准
 
-This delivers the strongest improvement in professionalism and usability while keeping implementation risk reasonable.
+判断这次改造是否成功，不看“是否更炫”，而看下面几件事：
+
+- 用户能否更快从筛选进入某个 SKU
+- 右侧卷宗区是否读起来更像一条连续处理链
+- 建议、证据、历史、录入之间是否更容易对照
+- 左侧是否还能保持足够的全局队列感
+- 新增运营跟踪记录是否仍然好填，尤其是多 item id 场景
+
+## 20. 结论
+
+推荐继续使用当前 `Streamlit` 架构，不引入新的前端框架，在现有技术栈内把工作台重构成“案例卷宗式工作台”。
+
+核心方向总结如下：
+
+- 左侧做待处理队列
+- 右侧做单个 SKU 的完整卷宗主区
+- 右侧按“摘要 → 判断 → 证据 → 动作”的顺序组织内容
+- 历史记录与新增记录留在同一页面，作为动作层
+
+这条路线能在控制复杂度的前提下，最大程度提升当前项目的专业感和可用性。
