@@ -1,0 +1,74 @@
+<h2>前端优化要走到哪一层？</h2>
+<p class="subtitle">先选目标层级，再判断是否需要引入新依赖。这里不是最终设计，只是帮我们校准方向。</p>
+
+<div class="cards">
+  <div class="card" data-choice="streamlit-polish" onclick="toggleSelect(this)">
+    <div class="card-image">
+      <div class="mockup">
+        <div class="mockup-header">A. Streamlit 内部美化</div>
+        <div class="mockup-body">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
+            <div class="placeholder" style="height:42px">筛选栏更紧凑</div>
+            <div class="placeholder" style="height:42px">指标卡统一样式</div>
+          </div>
+          <div class="placeholder" style="height:80px">建议列表保留 st.dataframe / data_editor</div>
+          <div style="display:grid;grid-template-columns:2fr 1fr;gap:10px;margin-top:10px">
+            <div class="placeholder" style="height:70px">详情表单</div>
+            <div class="placeholder" style="height:70px">历史记录侧栏</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>保留当前架构</h3>
+      <p>用 Streamlit、Plotly、少量 CSS/HTML 把页面做得更顺眼、更紧凑。依赖最少，维护成本最低。</p>
+    </div>
+  </div>
+
+  <div class="card" data-choice="streamlit-components" onclick="toggleSelect(this)">
+    <div class="card-image">
+      <div class="mockup">
+        <div class="mockup-header">B. Streamlit + 少量组件</div>
+        <div class="mockup-body">
+          <div class="mock-nav">筛选 | 建议 | 详情 | 记录</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin:10px 0">
+            <div class="placeholder" style="height:40px">状态标签</div>
+            <div class="placeholder" style="height:40px">可编辑表格</div>
+            <div class="placeholder" style="height:40px">复制/跳转</div>
+          </div>
+          <div class="placeholder" style="height:100px">更强表格组件或轻量 UI 组件</div>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>小幅引入依赖</h3>
+      <p>例如表格、复制、弹窗、状态标签等局部增强。体验更好，但每个组件都多一份兼容和维护成本。</p>
+    </div>
+  </div>
+
+  <div class="card" data-choice="separate-frontend" onclick="toggleSelect(this)">
+    <div class="card-image">
+      <div class="mockup">
+        <div class="mockup-header">C. 独立前端</div>
+        <div class="mockup-body">
+          <div style="display:flex;gap:10px">
+            <div class="mock-sidebar" style="width:26%">React/Vue 前端</div>
+            <div class="mock-content" style="width:74%">
+              <div class="placeholder" style="height:45px">API 数据</div>
+              <div class="placeholder" style="height:90px;margin-top:10px">专业工作台交互</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>前后端分离</h3>
+      <p>视觉和交互上限最高，适合多人长期使用或要做权限/流程系统。但会显著增加架构复杂度。</p>
+    </div>
+  </div>
+</div>
+
+<div class="section">
+  <h3>我的初步判断</h3>
+  <p>以你现在这个 PW 工作台的阶段，A 路线已经能做出明显更专业的效果；B 只适合在某个 Streamlit 原生控件明显卡住业务时局部引入；C 现在还偏早。</p>
+</div>

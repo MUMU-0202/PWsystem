@@ -14,6 +14,9 @@ from sqlmodel import Session, delete, select
 
 from app.db.models import (
     MarketMonthSnapshot,
+    OperationTrackingLink,
+    OperationTrackingRawRow,
+    OperationTrackingRecord,
     PWSnapshot,
     Recommendation,
     SalesOrderFact,
@@ -34,6 +37,7 @@ DEFAULT_PW_FILE = DATA_DIR / "EbayPW分析导出_近一月.xlsx"
 SCOPE_FILE = DATA_DIR / "分配表.xlsx"
 RESTRICTION_FILE = DATA_DIR / "亏本强制涨价.xlsx"
 MARKET_MONTH_FILE = DATA_DIR / "市占比结果表.xlsx"
+OPERATION_TRACKING_FILE = DATA_DIR / "总运营跟踪表.xlsx"
 STATE_FILE = DATA_DIR / "import_state.json"
 
 TRACKING_FILE_GLOB = "1-运营跟踪表*.xlsx"
@@ -120,6 +124,59 @@ def safe_excel_date(value: Any) -> date | None:
             except ValueError:
                 continue
         return None
+
+
+def safe_excel_datetime(value: Any) -> datetime | None:
+    if value in (None, ""):
+        return None
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, date):
+        return datetime.combine(value, datetime.min.time())
+    number = normalize_float(value)
+    if number is not None:
+        return datetime(1899, 12, 30) + timedelta(days=number)
+    text = normalize_str(value)
+    if text is None:
+        return None
+    for fmt in (
+        "%Y-%m-%d %H:%M:%S",
+        "%Y/%m/%d %H:%M:%S",
+        "%Y-%m-%d",
+        "%Y/%m/%d",
+        "%Y.%m.%d",
+        "%m/%d/%Y",
+    ):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def operation_date_key(value: Any) -> str | None:
+    parsed = safe_excel_datetime(value)
+    if parsed is not None:
+        return parsed.date().isoformat()
+    return normalize_str(value)
+
+
+def join_unique_text(values: Iterable[Any], separator: str = "\n") -> str | None:
+    result: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        text = normalize_str(value)
+        if text is None or text in seen:
+            continue
+        seen.add(text)
+        result.append(text)
+    return separator.join(result) if result else None
+
+
+def json_default(value: Any) -> str:
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return str(value)
 
 
 def read_sheet_rows(
@@ -210,6 +267,20 @@ def discover_latest_traffic_file() -> Path | None:
     return discover_latest_file(TRAFFIC_DIR, TRAFFIC_FILE_GLOB)
 
 
+def discover_operation_tracking_file() -> Path | None:
+    if OPERATION_TRACKING_FILE.exists():
+        return OPERATION_TRACKING_FILE
+    candidates = [
+        path
+        for path in DATA_DIR.glob("*.xlsx")
+        if not path.name.startswith("~$")
+        and "总运营跟踪表" in path.name
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda path: path.stat().st_mtime)
+
+
 def find_preferred_sheet_name(path: Path, preferred: str) -> str:
     workbook = load_workbook(path, read_only=True, data_only=True)
     try:
@@ -253,6 +324,77 @@ def iter_tracking_rows(path: Path, sheet_name: str) -> Iterable[dict[str, Any]]:
                 "listing_price": normalize_float(values[14] if len(values) > 14 else None),
                 "listing_title": normalize_str(values[15] if len(values) > 15 else None),
                 "site": normalize_str(values[16] if len(values) > 16 else None),
+            }
+    finally:
+        workbook.close()
+
+
+def iter_operation_tracking_rows(path: Path) -> Iterable[dict[str, Any]]:
+    workbook = load_workbook(path, read_only=True, data_only=True)
+    try:
+        sheet_name = workbook.sheetnames[0]
+        sheet = workbook[sheet_name]
+        headers = [
+            normalize_str(sheet.cell(row=2, column=column).value) or f"COL_{column}"
+            for column in range(1, 36)
+        ]
+
+        for row_index, row in enumerate(sheet.iter_rows(min_row=3, max_col=35, values_only=True), start=3):
+            values = list(row)
+            if not any(cell not in (None, "") for cell in values):
+                continue
+
+            def cell(index: int) -> Any:
+                return values[index] if len(values) > index else None
+
+            raw_payload = {
+                headers[index]: cell(index)
+                for index in range(35)
+            }
+
+            submitted_raw = cell(7)
+            yield {
+                "source_sheet": sheet_name,
+                "source_row_number": row_index,
+                "operator_group": normalize_str(cell(0)),
+                "sales_code": normalize_str(cell(1)),
+                "original_sku": normalize_str(cell(2)),
+                "active_sku": normalize_str(cell(3)),
+                "item_id": normalize_str(cell(4)),
+                "account": normalize_str(cell(5)),
+                "analyst": normalize_str(cell(6)),
+                "submitted_at": safe_excel_datetime(submitted_raw),
+                "submitted_text": normalize_str(submitted_raw),
+                "submitted_date_key": operation_date_key(submitted_raw),
+                "completed_at": safe_excel_datetime(cell(8)),
+                "completed_text": normalize_str(cell(8)),
+                "issue_category": normalize_str(cell(9)),
+                "tag1": normalize_str(cell(10)),
+                "tag2": normalize_str(cell(11)),
+                "tag3": normalize_str(cell(12)),
+                "sku_analysis": normalize_str(cell(13)),
+                "link_analysis": normalize_str(cell(14)),
+                "special_note": normalize_str(cell(15)),
+                "next_followup_text": normalize_str(cell(16)),
+                "research_followup_text": normalize_str(cell(17)),
+                "price_adjust_reason": normalize_str(cell(18)),
+                "price_action": normalize_str(cell(19)),
+                "promotion_action": normalize_str(cell(20)),
+                "title_action": normalize_str(cell(21)),
+                "test_confirm": normalize_str(cell(22)),
+                "pls_action": normalize_str(cell(23)),
+                "pla_action": normalize_str(cell(24)),
+                "listing_action": normalize_str(cell(25)),
+                "delisting_action": normalize_str(cell(26)),
+                "image_action": normalize_str(cell(27)),
+                "image_level": normalize_str(cell(28)),
+                "send_offer_action": normalize_str(cell(29)),
+                "category_action": normalize_str(cell(30)),
+                "policy_action": normalize_str(cell(31)),
+                "fitment_item_id_action": normalize_str(cell(32)),
+                "item_specifics_action": normalize_str(cell(33)),
+                "description_action": normalize_str(cell(34)),
+                "raw_payload_json": json.dumps(raw_payload, ensure_ascii=False, default=json_default),
             }
     finally:
         workbook.close()
@@ -475,6 +617,123 @@ def import_listings(session: Session, tracking_file: Path) -> int:
         listing.source_date = source_date
         listing.is_current = True
         listing.updated_at = datetime.now()
+        count += 1
+
+    return count
+
+
+def import_operation_tracking_records(session: Session, tracking_file: Path) -> int:
+    imported_record_ids = session.exec(
+        select(OperationTrackingRecord.id).where(OperationTrackingRecord.source_type != "manual")
+    ).all()
+    if imported_record_ids:
+        session.exec(
+            delete(OperationTrackingRawRow).where(
+                OperationTrackingRawRow.record_id.in_(imported_record_ids)
+            )
+        )
+        session.exec(
+            delete(OperationTrackingLink).where(
+                OperationTrackingLink.record_id.in_(imported_record_ids)
+            )
+        )
+        session.exec(
+            delete(OperationTrackingRecord).where(
+                OperationTrackingRecord.id.in_(imported_record_ids)
+            )
+        )
+
+    grouped_rows: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in iter_operation_tracking_rows(tracking_file):
+        sales_code = row["sales_code"]
+        submitted_key = row["submitted_date_key"]
+        if not sales_code or not submitted_key:
+            continue
+        grouped_rows.setdefault((sales_code, submitted_key), []).append(row)
+
+    count = 0
+    now = datetime.now()
+    for (sales_code, submitted_key), rows in sorted(grouped_rows.items(), key=lambda item: item[0]):
+        submitted_values = [row["submitted_at"] for row in rows if row["submitted_at"] is not None]
+        completed_values = [row["completed_at"] for row in rows if row["completed_at"] is not None]
+        tag_values: list[str | None] = []
+        for row in rows:
+            tag_values.extend([row["tag1"], row["tag2"], row["tag3"]])
+
+        item_ids = {row["item_id"] for row in rows if row["item_id"]}
+        source_sheet = rows[0]["source_sheet"] if rows else None
+        record = OperationTrackingRecord(
+            sales_code=sales_code,
+            submitted_date_key=submitted_key,
+            operator_group=join_unique_text((row["operator_group"] for row in rows), " / "),
+            original_sku=join_unique_text((row["original_sku"] for row in rows), " / "),
+            active_sku=join_unique_text((row["active_sku"] for row in rows), " / "),
+            analyst=join_unique_text((row["analyst"] for row in rows), " / "),
+            submitted_at=min(submitted_values) if submitted_values else None,
+            submitted_text=join_unique_text((row["submitted_text"] for row in rows), " / "),
+            completed_at=max(completed_values) if completed_values else None,
+            completed_text=join_unique_text((row["completed_text"] for row in rows), " / "),
+            issue_category=join_unique_text((row["issue_category"] for row in rows), " / "),
+            tags=join_unique_text(tag_values, " / "),
+            sku_analysis=join_unique_text((row["sku_analysis"] for row in rows), "\n"),
+            link_analysis_summary=join_unique_text((row["link_analysis"] for row in rows), "\n"),
+            special_note=join_unique_text((row["special_note"] for row in rows), "\n"),
+            next_followup_text=join_unique_text((row["next_followup_text"] for row in rows), " / "),
+            research_followup_text=join_unique_text((row["research_followup_text"] for row in rows), " / "),
+            link_count=len(item_ids) if item_ids else len(rows),
+            source_file=tracking_file.name,
+            source_sheet=source_sheet,
+            source_type="excel",
+            source_key=f"{sales_code}::{submitted_key}",
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(record)
+        session.flush()
+
+        for row in rows:
+            session.add(
+                OperationTrackingLink(
+                    record_id=record.id,
+                    sales_code=sales_code,
+                    active_sku=row["active_sku"],
+                    item_id=row["item_id"],
+                    account=row["account"],
+                    link_analysis=row["link_analysis"],
+                    price_adjust_reason=row["price_adjust_reason"],
+                    price_action=row["price_action"],
+                    promotion_action=row["promotion_action"],
+                    title_action=row["title_action"],
+                    test_confirm=row["test_confirm"],
+                    pls_action=row["pls_action"],
+                    pla_action=row["pla_action"],
+                    listing_action=row["listing_action"],
+                    delisting_action=row["delisting_action"],
+                    image_action=row["image_action"],
+                    image_level=row["image_level"],
+                    send_offer_action=row["send_offer_action"],
+                    category_action=row["category_action"],
+                    policy_action=row["policy_action"],
+                    fitment_item_id_action=row["fitment_item_id_action"],
+                    item_specifics_action=row["item_specifics_action"],
+                    description_action=row["description_action"],
+                    source_row_number=row["source_row_number"],
+                    source_type="excel",
+                )
+            )
+            session.add(
+                OperationTrackingRawRow(
+                    record_id=record.id,
+                    sales_code=sales_code,
+                    active_sku=row["active_sku"],
+                    submitted_date_key=submitted_key,
+                    source_file=tracking_file.name,
+                    source_sheet=row["source_sheet"],
+                    source_type="excel",
+                    source_row_number=row["source_row_number"],
+                    raw_payload_json=row["raw_payload_json"],
+                )
+            )
         count += 1
 
     return count
@@ -728,6 +987,23 @@ def refresh_listings_if_changed(session: Session, state: dict[str, Any]) -> int:
     return rows
 
 
+def refresh_operation_tracking_if_changed(session: Session, state: dict[str, Any]) -> int:
+    tracking_file = discover_operation_tracking_file()
+    if tracking_file is None:
+        return 0
+
+    current_hash = file_hash(tracking_file)
+    previous_hash = state.get("operation_tracking_file_hash")
+    if current_hash == previous_hash:
+        return 0
+
+    rows = import_operation_tracking_records(session, tracking_file)
+    state["operation_tracking_file_hash"] = current_hash
+    state["operation_tracking_file_name"] = tracking_file.name
+    state["operation_tracking_updated_at"] = datetime.now().isoformat(timespec="seconds")
+    return rows
+
+
 def refresh_sales_if_changed(session: Session, state: dict[str, Any]) -> int:
     sales_file = discover_latest_sales_file()
     if sales_file is None:
@@ -800,6 +1076,7 @@ def run_import(pw_file: Path | None = None) -> tuple[list[ImportStats], Path]:
         scope_rows = refresh_scope_if_changed(session, state)
         restriction_rows = refresh_restrictions_if_changed(session, state)
         listing_rows = refresh_listings_if_changed(session, state)
+        operation_tracking_rows = refresh_operation_tracking_if_changed(session, state)
         sales_rows = refresh_sales_if_changed(session, state)
         traffic_rows = refresh_traffic_if_changed(session, state)
         market_month_rows = refresh_market_month_if_changed(session, state)
@@ -816,6 +1093,7 @@ def run_import(pw_file: Path | None = None) -> tuple[list[ImportStats], Path]:
             ImportStats("sku_scope_refreshed", scope_rows),
             ImportStats("sku_restriction_refreshed", restriction_rows),
             ImportStats("sku_listing_refreshed", listing_rows),
+            ImportStats("operation_tracking_record_refreshed", operation_tracking_rows),
             ImportStats("sales_order_fact_added", sales_rows),
             ImportStats("traffic_week_fact_added", traffic_rows),
             ImportStats("market_month_snapshot_refreshed", market_month_rows),

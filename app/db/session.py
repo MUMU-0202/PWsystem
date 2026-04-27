@@ -24,6 +24,15 @@ def _ensure_sqlite_columns() -> None:
             "best_group": "TEXT",
             "top10_price_min": "REAL",
             "top10_price_max": "REAL",
+        },
+        "operation_tracking_record": {
+            "source_type": "TEXT DEFAULT 'excel'",
+        },
+        "operation_tracking_link": {
+            "source_type": "TEXT DEFAULT 'excel'",
+        },
+        "operation_tracking_raw_row": {
+            "source_type": "TEXT DEFAULT 'excel'",
         }
     }
 

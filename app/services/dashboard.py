@@ -1,13 +1,26 @@
 from __future__ import annotations
 
+import json
 from collections import defaultdict
+from datetime import date, datetime
 from statistics import mean, median
 
 from sqlmodel import Session, select
 
-from app.db.models import PWSnapshot, SKUOperationLog, SKURestriction, SKUScope, SKUTag
+from app.db.models import (
+    MarketMonthSnapshot,
+    OperationTrackingLink,
+    OperationTrackingRawRow,
+    OperationTrackingRecord,
+    PWSnapshot,
+    SKUListing,
+    SKUOperationLog,
+    SKURestriction,
+    SKUScope,
+    SKUTag,
+)
 from app.db.session import engine
-from app.decision.pricing import build_pricing_metrics, decide_pricing_action
+from app.decision.pricing import build_pricing_metrics, build_pricing_score_result, decide_pricing_action
 
 
 DIRECT_COMPETITOR = "直接竞品"
@@ -347,6 +360,397 @@ def build_trend_summary(history_rows: list[dict], latest: PWSnapshot | None, res
     return lines[:6]
 
 
+def calculate_weighted_share_months(
+    session: Session,
+    *,
+    sales_code: str | None,
+    sku: str,
+    months: int = 4,
+) -> dict[str, float | int | None]:
+    query = select(MarketMonthSnapshot)
+    if sales_code:
+        query = query.where(MarketMonthSnapshot.sales_code == sales_code)
+    else:
+        query = query.where(MarketMonthSnapshot.sku == sku)
+
+    rows = session.exec(
+        query.order_by(MarketMonthSnapshot.stat_month.desc()).limit(months)
+    ).all()
+
+    total_market_volume = 0
+    total_my_volume = 0.0
+    valid_month_count = 0
+
+    for row in rows:
+        market_volume = row.market_volume_month
+        if market_volume is None or market_volume <= 0:
+            continue
+
+        my_volume = row.my_volume_month
+        if my_volume is None and row.my_share_month is not None:
+            my_volume = row.my_share_month * market_volume
+        if my_volume is None:
+            continue
+
+        total_market_volume += market_volume
+        total_my_volume += my_volume
+        valid_month_count += 1
+
+    weighted_share = None
+    if total_market_volume > 0:
+        weighted_share = total_my_volume / total_market_volume
+
+    return {
+        "weighted_share_4m": weighted_share,
+        "weighted_share_month_count": valid_month_count,
+    }
+
+
+def _format_datetime(value) -> str | None:
+    if value is None:
+        return None
+    return value.strftime("%Y-%m-%d") if value.hour == 0 and value.minute == 0 and value.second == 0 else value.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def get_operation_tracking_records(
+    session: Session,
+    *,
+    sales_code: str | None,
+    sku: str | None,
+    limit: int = 20,
+) -> list[dict]:
+    if sales_code:
+        records = session.exec(
+            select(OperationTrackingRecord)
+            .where(OperationTrackingRecord.sales_code == sales_code)
+            .order_by(OperationTrackingRecord.submitted_date_key.desc(), OperationTrackingRecord.id.desc())
+        ).all()
+    elif sku:
+        records = session.exec(
+            select(OperationTrackingRecord)
+            .where(OperationTrackingRecord.active_sku == sku)
+            .order_by(OperationTrackingRecord.submitted_date_key.desc(), OperationTrackingRecord.id.desc())
+        ).all()
+    else:
+        records = []
+
+    result: list[dict] = []
+    for record in records[:limit]:
+        links = session.exec(
+            select(OperationTrackingLink)
+            .where(OperationTrackingLink.record_id == record.id)
+            .order_by(OperationTrackingLink.source_row_number.asc(), OperationTrackingLink.id.asc())
+        ).all()
+        raw_rows = session.exec(
+            select(OperationTrackingRawRow)
+            .where(OperationTrackingRawRow.record_id == record.id)
+            .order_by(OperationTrackingRawRow.source_row_number.asc(), OperationTrackingRawRow.id.asc())
+        ).all()
+
+        link_rows = [
+            {
+                "Excel行号": item.source_row_number,
+                "item id": item.item_id,
+                "账号": item.account,
+                "链接具体分析": item.link_analysis,
+                "价格调整原因": item.price_adjust_reason,
+                "价格": item.price_action,
+                "促销": item.promotion_action,
+                "标题": item.title_action,
+                "测试确认": item.test_confirm,
+                "PLS": item.pls_action,
+                "PLA": item.pla_action,
+                "上架": item.listing_action,
+                "下架": item.delisting_action,
+                "图片": item.image_action,
+                "图片等级": item.image_level,
+                "SEND OFFER": item.send_offer_action,
+                "类目": item.category_action,
+                "政策相关": item.policy_action,
+                "适配表-itemid": item.fitment_item_id_action,
+                "Item specifics": item.item_specifics_action,
+                "描述": item.description_action,
+            }
+            for item in links
+        ]
+        raw_payload_rows: list[dict] = []
+        for item in raw_rows:
+            try:
+                payload = json.loads(item.raw_payload_json)
+            except json.JSONDecodeError:
+                payload = {"raw_payload_json": item.raw_payload_json}
+            payload = {"Excel行号": item.source_row_number, **payload}
+            raw_payload_rows.append(payload)
+
+        primary_analysis = record.sku_analysis or record.link_analysis_summary
+        result.append(
+            {
+                "record_id": record.id,
+                "销售编号": record.sales_code,
+                "在售SKU-匹配": record.active_sku,
+                "分析人": record.analyst,
+                "提交问题日期": _format_datetime(record.submitted_at) or record.submitted_text or record.submitted_date_key,
+                "完成分析日期": _format_datetime(record.completed_at) or record.completed_text,
+                "问题分类": record.issue_category,
+                "产品问题标签1": record.tags,
+                "SKU具体分析": primary_analysis,
+                "SKU具体分析原字段": record.sku_analysis,
+                "链接具体分析汇总": record.link_analysis_summary,
+                "产品特殊备注": record.special_note,
+                "分析中心下次关注日期": record.next_followup_text,
+                "调研中心下次关注日期": record.research_followup_text,
+                "涉及链接数": record.link_count,
+                "source_file": record.source_file,
+                "source_sheet": record.source_sheet,
+                "link_rows": link_rows,
+                "raw_rows": raw_payload_rows,
+            }
+        )
+    return result
+
+
+def get_current_listing_rows(
+    session: Session,
+    *,
+    sku_values: list[str],
+) -> list[dict]:
+    skus = [sku for sku in sku_values if sku]
+    if not skus:
+        return []
+
+    listings = session.exec(
+        select(SKUListing)
+        .where(SKUListing.sku.in_(skus), SKUListing.is_current.is_(True))
+        .order_by(SKUListing.store_name.asc(), SKUListing.item_id.asc())
+    ).all()
+
+    rows: list[dict] = []
+    seen: set[str] = set()
+    for item in listings:
+        if not item.item_id or item.item_id in seen:
+            continue
+        seen.add(item.item_id)
+        rows.append(
+            {
+                "itemid-匹配": item.item_id,
+                "账号-匹配": item.store_name or "",
+                "链接具体分析": "",
+                "价格调整原因": "",
+                "价格": "",
+                "促销": "",
+                "标题": "",
+                "测试确认（对比不同的确认时间）": "",
+                "PLS": "",
+                "PLA": "",
+                "上架\n（特殊需求需要注明）": "",
+                "下架\n（特殊需求需要注明）": "",
+                "图片": "",
+                "图片等级": "",
+                "SEND OFFER": "",
+                "类目": "",
+                "政策相关（包括原货运政策/物品所在地/处理时间）": "",
+                "适配表-itemid": "",
+                "Item specifics-item id/具体": "",
+                "描述": "",
+            }
+        )
+    return rows
+
+
+def _as_datetime(value) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, date):
+        return datetime.combine(value, datetime.min.time())
+    return None
+
+
+def _date_key(value) -> str:
+    parsed = _as_datetime(value)
+    if parsed is not None:
+        return parsed.date().isoformat()
+    return datetime.now().date().isoformat()
+
+
+def _clean_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _manual_raw_payload(fields: dict) -> str:
+    headers = [
+        "运营组",
+        "销售编码",
+        "原始SKU",
+        "在售SKU-匹配",
+        "itemid-匹配",
+        "账号-匹配",
+        "分析人-统一安排",
+        "提交问题日期",
+        "完成分析日期",
+        "问题分类-匹配数据中心",
+        "产品问题标签1",
+        "产品问题标签2",
+        "产品问题标签3",
+        "SKU具体分析",
+        "链接具体分析",
+        "产品特殊备注",
+        "分析中心下次关注日期",
+        "调研中心下次关注日期",
+        "价格调整原因",
+        "价格",
+        "促销",
+        "标题",
+        "测试确认（对比不同的确认时间）",
+        "PLS",
+        "PLA",
+        "上架\n（特殊需求需要注明）",
+        "下架\n（特殊需求需要注明）",
+        "图片",
+        "图片等级",
+        "SEND OFFER",
+        "类目",
+        "政策相关（包括原货运政策/物品所在地/处理时间）",
+        "适配表-itemid",
+        "Item specifics-item id/具体",
+        "描述",
+    ]
+    payload = {header: fields.get(header) for header in headers}
+    return json.dumps(payload, ensure_ascii=False, default=str)
+
+
+def create_operation_tracking_entry(**fields) -> OperationTrackingRecord:
+    now = datetime.now()
+    sales_code = _clean_text(fields.get("销售编码"))
+    active_sku = _clean_text(fields.get("在售SKU-匹配"))
+    if not sales_code:
+        raise ValueError("销售编码不能为空")
+    if not active_sku:
+        raise ValueError("在售SKU-匹配不能为空")
+
+    submitted_at = _as_datetime(fields.get("提交问题日期"))
+    completed_at = _as_datetime(fields.get("完成分析日期"))
+    submitted_key = _date_key(fields.get("提交问题日期"))
+    tag_values = [
+        _clean_text(fields.get("产品问题标签1")),
+        _clean_text(fields.get("产品问题标签2")),
+        _clean_text(fields.get("产品问题标签3")),
+    ]
+    tags = " / ".join(tag for tag in tag_values if tag)
+    raw_link_rows = fields.get("link_rows") or [
+        {
+            "itemid-匹配": fields.get("itemid-匹配"),
+            "账号-匹配": fields.get("账号-匹配"),
+            "链接具体分析": fields.get("链接具体分析"),
+            "价格调整原因": fields.get("价格调整原因"),
+            "价格": fields.get("价格"),
+            "促销": fields.get("促销"),
+            "标题": fields.get("标题"),
+            "测试确认（对比不同的确认时间）": fields.get("测试确认（对比不同的确认时间）"),
+            "PLS": fields.get("PLS"),
+            "PLA": fields.get("PLA"),
+            "上架\n（特殊需求需要注明）": fields.get("上架\n（特殊需求需要注明）"),
+            "下架\n（特殊需求需要注明）": fields.get("下架\n（特殊需求需要注明）"),
+            "图片": fields.get("图片"),
+            "图片等级": fields.get("图片等级"),
+            "SEND OFFER": fields.get("SEND OFFER"),
+            "类目": fields.get("类目"),
+            "政策相关（包括原货运政策/物品所在地/处理时间）": fields.get("政策相关（包括原货运政策/物品所在地/处理时间）"),
+            "适配表-itemid": fields.get("适配表-itemid"),
+            "Item specifics-item id/具体": fields.get("Item specifics-item id/具体"),
+            "描述": fields.get("描述"),
+        }
+    ]
+    link_rows = [
+        row
+        for row in raw_link_rows
+        if any(_clean_text(value) for value in row.values())
+    ]
+
+    with Session(engine) as session:
+        record = OperationTrackingRecord(
+            sales_code=sales_code,
+            submitted_date_key=submitted_key,
+            operator_group=_clean_text(fields.get("运营组")),
+            original_sku=_clean_text(fields.get("原始SKU")),
+            active_sku=active_sku,
+            analyst=_clean_text(fields.get("分析人-统一安排")),
+            submitted_at=submitted_at,
+            submitted_text=submitted_key,
+            completed_at=completed_at,
+            completed_text=None if completed_at is None else completed_at.date().isoformat(),
+            issue_category=_clean_text(fields.get("问题分类-匹配数据中心")),
+            tags=tags or None,
+            sku_analysis=_clean_text(fields.get("SKU具体分析")),
+            link_analysis_summary=_clean_text(fields.get("链接具体分析")),
+            special_note=_clean_text(fields.get("产品特殊备注")),
+            next_followup_text=_clean_text(fields.get("分析中心下次关注日期")),
+            research_followup_text=_clean_text(fields.get("调研中心下次关注日期")),
+            link_count=len(link_rows),
+            source_file="工作台手动新增",
+            source_sheet="工作台",
+            source_type="manual",
+            source_key=f"manual::{sales_code}::{submitted_key}::{now.strftime('%Y%m%d%H%M%S%f')}",
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(record)
+        session.flush()
+
+        for index, link_row in enumerate(link_rows, start=1):
+            session.add(
+                OperationTrackingLink(
+                    record_id=record.id,
+                    sales_code=sales_code,
+                    active_sku=active_sku,
+                    item_id=_clean_text(link_row.get("itemid-匹配")),
+                    account=_clean_text(link_row.get("账号-匹配")),
+                    link_analysis=_clean_text(link_row.get("链接具体分析")),
+                    price_adjust_reason=_clean_text(link_row.get("价格调整原因")),
+                    price_action=_clean_text(link_row.get("价格")),
+                    promotion_action=_clean_text(link_row.get("促销")),
+                    title_action=_clean_text(link_row.get("标题")),
+                    test_confirm=_clean_text(link_row.get("测试确认（对比不同的确认时间）")),
+                    pls_action=_clean_text(link_row.get("PLS")),
+                    pla_action=_clean_text(link_row.get("PLA")),
+                    listing_action=_clean_text(link_row.get("上架\n（特殊需求需要注明）")),
+                    delisting_action=_clean_text(link_row.get("下架\n（特殊需求需要注明）")),
+                    image_action=_clean_text(link_row.get("图片")),
+                    image_level=_clean_text(link_row.get("图片等级")),
+                    send_offer_action=_clean_text(link_row.get("SEND OFFER")),
+                    category_action=_clean_text(link_row.get("类目")),
+                    policy_action=_clean_text(link_row.get("政策相关（包括原货运政策/物品所在地/处理时间）")),
+                    fitment_item_id_action=_clean_text(link_row.get("适配表-itemid")),
+                    item_specifics_action=_clean_text(link_row.get("Item specifics-item id/具体")),
+                    description_action=_clean_text(link_row.get("描述")),
+                    source_row_number=index,
+                    source_type="manual",
+                )
+            )
+            payload_fields = {**fields, **link_row}
+            payload_fields.pop("link_rows", None)
+            session.add(
+                OperationTrackingRawRow(
+                    record_id=record.id,
+                    sales_code=sales_code,
+                    active_sku=active_sku,
+                    submitted_date_key=submitted_key,
+                    source_file="工作台手动新增",
+                    source_sheet="工作台",
+                    source_type="manual",
+                    source_row_number=index,
+                    raw_payload_json=_manual_raw_payload(payload_fields),
+                )
+            )
+        session.commit()
+        session.refresh(record)
+        return record
+
+
 def get_sku_detail(*, sales_code: str | None = None, sku: str | None = None, history_limit: int = 14) -> dict | None:
     if not sales_code and not sku:
         return None
@@ -426,7 +830,30 @@ def get_sku_detail(*, sales_code: str | None = None, sku: str | None = None, his
         ]
 
         recommendation = build_recommendation_from_history(history, restricted=restricted)
+        weighted_share = calculate_weighted_share_months(
+            session,
+            sales_code=scope.sales_code,
+            sku=scope.sku,
+            months=4,
+        )
+        score_metrics = build_pricing_metrics(
+            history,
+            latest=latest,
+            restricted=restricted,
+            recent_action_labels=[],
+        )
+        score_result = build_pricing_score_result(score_metrics, latest=latest)
         trend_summary = build_trend_summary(history_rows, latest, restricted)
+        operation_tracking_records = get_operation_tracking_records(
+            session,
+            sales_code=scope.sales_code,
+            sku=scope.sku,
+            limit=20,
+        )
+        listing_skus = [scope.sku]
+        if latest is not None and latest.sku and latest.sku != scope.sku:
+            listing_skus.append(latest.sku)
+        operation_tracking_link_rows = get_current_listing_rows(session, sku_values=listing_skus)
 
         return {
             "scope": scope,
@@ -434,7 +861,34 @@ def get_sku_detail(*, sales_code: str | None = None, sku: str | None = None, his
             "restricted": restricted,
             "history_rows": history_rows,
             "recommendation": recommendation,
+            "weighted_share_4m": weighted_share["weighted_share_4m"],
+            "weighted_share_month_count": weighted_share["weighted_share_month_count"],
+            "score_result": {
+                "raw_raise_score": score_result.raw_raise_score,
+                "raw_drop_score": score_result.raw_drop_score,
+                "raise_score": score_result.raise_score,
+                "drop_score": score_result.drop_score,
+                "hold_score": score_result.hold_score,
+                "risk_score": score_result.risk_score,
+                "risk_level": score_result.risk_level,
+                "primary_direction": score_result.primary_direction,
+                "summary": score_result.summary,
+                "arbitration_notes": score_result.arbitration_notes,
+                "dimensions": [
+                    {
+                        "维度": item.name,
+                        "涨价分": item.raise_score,
+                        "降价分": item.drop_score,
+                        "不动分": item.hold_score,
+                        "风险分": item.risk_score,
+                        "摘要": item.summary,
+                    }
+                    for item in score_result.dimensions
+                ],
+            },
             "trend_summary": trend_summary,
+            "operation_tracking_records": operation_tracking_records,
+            "operation_tracking_link_rows": operation_tracking_link_rows,
             "rule_status": get_rule_status(latest, restricted),
             "market_status": get_market_status(latest),
             "inventory_status": get_inventory_status(latest),

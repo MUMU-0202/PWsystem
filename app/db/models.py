@@ -289,3 +289,93 @@ class SKUTag(SQLModel, table=True):
     sku: str = Field(index=True)
     tag_name: str = Field(index=True)
     created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+
+
+class OperationTrackingRecord(SQLModel, table=True):
+    __tablename__ = "operation_tracking_record"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+
+    sales_code: str = Field(index=True)
+    submitted_date_key: str = Field(index=True)
+
+    operator_group: Optional[str] = Field(default=None, index=True)
+    original_sku: Optional[str] = Field(default=None, index=True)
+    active_sku: Optional[str] = Field(default=None, index=True)
+    analyst: Optional[str] = Field(default=None, index=True)
+
+    submitted_at: Optional[datetime] = Field(default=None, index=True)
+    submitted_text: Optional[str] = Field(default=None)
+    completed_at: Optional[datetime] = Field(default=None, index=True)
+    completed_text: Optional[str] = Field(default=None)
+
+    issue_category: Optional[str] = Field(default=None, index=True)
+    tags: Optional[str] = Field(default=None, index=True)
+    sku_analysis: Optional[str] = Field(default=None)
+    link_analysis_summary: Optional[str] = Field(default=None)
+    special_note: Optional[str] = Field(default=None)
+    next_followup_text: Optional[str] = Field(default=None)
+    research_followup_text: Optional[str] = Field(default=None)
+
+    link_count: int = Field(default=0)
+    source_file: Optional[str] = Field(default=None)
+    source_sheet: Optional[str] = Field(default=None)
+    source_type: str = Field(default="excel", index=True)
+    source_key: str = Field(index=True)
+
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class OperationTrackingLink(SQLModel, table=True):
+    __tablename__ = "operation_tracking_link"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+
+    record_id: int = Field(index=True)
+    sales_code: str = Field(index=True)
+    active_sku: Optional[str] = Field(default=None, index=True)
+    item_id: Optional[str] = Field(default=None, index=True)
+    account: Optional[str] = Field(default=None, index=True)
+
+    link_analysis: Optional[str] = Field(default=None)
+    price_adjust_reason: Optional[str] = Field(default=None)
+    price_action: Optional[str] = Field(default=None)
+    promotion_action: Optional[str] = Field(default=None)
+    title_action: Optional[str] = Field(default=None)
+    test_confirm: Optional[str] = Field(default=None)
+    pls_action: Optional[str] = Field(default=None)
+    pla_action: Optional[str] = Field(default=None)
+    listing_action: Optional[str] = Field(default=None)
+    delisting_action: Optional[str] = Field(default=None)
+    image_action: Optional[str] = Field(default=None)
+    image_level: Optional[str] = Field(default=None)
+    send_offer_action: Optional[str] = Field(default=None)
+    category_action: Optional[str] = Field(default=None)
+    policy_action: Optional[str] = Field(default=None)
+    fitment_item_id_action: Optional[str] = Field(default=None)
+    item_specifics_action: Optional[str] = Field(default=None)
+    description_action: Optional[str] = Field(default=None)
+
+    source_row_number: Optional[int] = Field(default=None, index=True)
+    source_type: str = Field(default="excel", index=True)
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+
+
+class OperationTrackingRawRow(SQLModel, table=True):
+    __tablename__ = "operation_tracking_raw_row"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+
+    record_id: Optional[int] = Field(default=None, index=True)
+    sales_code: Optional[str] = Field(default=None, index=True)
+    active_sku: Optional[str] = Field(default=None, index=True)
+    submitted_date_key: Optional[str] = Field(default=None, index=True)
+
+    source_file: Optional[str] = Field(default=None)
+    source_sheet: Optional[str] = Field(default=None)
+    source_type: str = Field(default="excel", index=True)
+    source_row_number: int = Field(index=True)
+    raw_payload_json: str
+
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)

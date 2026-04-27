@@ -1,0 +1,84 @@
+<h2>PW 工作台全局框架</h2>
+<p class="subtitle">目标：专业工作台感，优先保证“筛选结果 → 详情 → 历史/录入”的信息对照。请选择更接近你的方向。</p>
+
+<div class="cards">
+  <div class="card" data-choice="ops-tower" onclick="toggleSelect(this)">
+    <div class="card-image">
+      <div class="mockup">
+        <div class="mockup-header">A. 控制塔布局</div>
+        <div class="mockup-body">
+          <div style="display:grid;grid-template-columns:260px 1fr;gap:10px;height:220px">
+            <div class="mock-sidebar">固定筛选区</div>
+            <div style="display:grid;grid-template-rows:58px 1fr 130px;gap:10px">
+              <div class="mock-nav">标题 / 今日状态 / 快捷筛选结果</div>
+              <div class="mock-content">建议列表作为中心主区域</div>
+              <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:10px">
+                <div class="placeholder">SKU 详情</div>
+                <div class="placeholder">历史 / 新增记录</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>控制塔</h3>
+      <p>建议列表永远是主舞台，详情和记录放在下方或右下。适合“先扫全局，再下钻”。</p>
+    </div>
+  </div>
+
+  <div class="card" data-choice="analyst-workbench" onclick="toggleSelect(this)">
+    <div class="card-image">
+      <div class="mockup">
+        <div class="mockup-header">B. 分析工作台布局</div>
+        <div class="mockup-body">
+          <div style="display:grid;grid-template-columns:250px 1.4fr 0.9fr;gap:10px;height:220px">
+            <div class="mock-sidebar">固定筛选区</div>
+            <div style="display:grid;grid-template-rows:52px 1fr;gap:10px">
+              <div class="mock-nav">当前筛选范围 / 快捷概览</div>
+              <div class="placeholder">建议列表 + 详情主舞台</div>
+            </div>
+            <div style="display:grid;grid-template-rows:1fr 1fr;gap:10px">
+              <div class="placeholder">历史运营跟踪记录</div>
+              <div class="placeholder">新增运营跟踪记录</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>分析工作台</h3>
+      <p>筛选、主分析区、历史/录入形成稳定三栏。最适合高频比对和连续处理，是我当前最推荐的方向。</p>
+    </div>
+  </div>
+
+  <div class="card" data-choice="case-file" onclick="toggleSelect(this)">
+    <div class="card-image">
+      <div class="mockup">
+        <div class="mockup-header">C. 案例卷宗布局</div>
+        <div class="mockup-body">
+          <div style="display:grid;grid-template-columns:250px 1fr;gap:10px;height:220px">
+            <div class="mock-sidebar">筛选 + 待处理清单</div>
+            <div style="display:grid;grid-template-rows:54px 110px 1fr;gap:10px">
+              <div class="mock-nav">当前 SKU 顶部摘要</div>
+              <div class="placeholder">建议 / 趋势 / 对手信息摘要</div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+                <div class="placeholder">历史运营跟踪记录</div>
+                <div class="placeholder">新增运营跟踪记录</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>案例卷宗</h3>
+      <p>更像“处理单据”的工作流，单个 SKU 的上下文最完整，但全局扫描感会弱一些。</p>
+    </div>
+  </div>
+</div>
+
+<div class="section">
+  <h3>推荐</h3>
+  <p><strong>B. 分析工作台</strong> 最贴合你现在的目标。它最擅长处理“筛选结果、详情、历史、录入”之间的横向对照，而且不需要引入新前端依赖。</p>
+</div>

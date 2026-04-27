@@ -1,0 +1,110 @@
+<h2>案例卷宗式工作台</h2>
+<p class="subtitle">这个版本把“处理单个 SKU”放到舞台中央。左侧负责定位和切换，右侧负责完整理解、判断和留痕。</p>
+
+<div class="mockup">
+  <div class="mockup-header">PW Repricing Workbench</div>
+  <div class="mockup-body">
+    <div style="display:grid;grid-template-columns:260px 1fr;gap:14px;min-height:620px">
+      <div style="border-right:1px solid #d7dee7;padding-right:12px;display:grid;grid-template-rows:auto auto 1fr;gap:10px">
+        <div class="label">筛选区</div>
+        <div style="display:grid;gap:8px">
+          <input class="mock-input" value="规则状态 / 市场状态">
+          <input class="mock-input" value="负责人 / 建议标签">
+          <input class="mock-input" value="SKU 搜索">
+        </div>
+        <div class="mockup" style="margin-top:4px">
+          <div class="mockup-header">待处理 SKU 清单</div>
+          <div class="mockup-body">
+            <div style="display:grid;gap:8px">
+              <div class="option" style="cursor:default">
+                <div class="content">
+                  <h3>HLV-003</h3>
+                  <p>亏本涨价 · 库存正常 · 人工判断</p>
+                </div>
+              </div>
+              <div class="option" style="cursor:default;background:#f8fafc">
+                <div class="content">
+                  <h3>HLV-025</h3>
+                  <p>日常运营 · 3 条历史记录</p>
+                </div>
+              </div>
+              <div class="option" style="cursor:default">
+                <div class="content">
+                  <h3>LYAM-X1530-1</h3>
+                  <p>低价威胁 · 可继续分析</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-rows:auto auto auto 1fr;gap:12px">
+        <div style="display:grid;grid-template-columns:1.1fr 1.1fr 0.9fr 0.9fr;gap:10px">
+          <div class="placeholder" style="height:72px">规则状态 / 市场状态</div>
+          <div class="placeholder" style="height:72px">库存状态 / 建议动作</div>
+          <div class="placeholder" style="height:72px">当前价格 / 是否亏本</div>
+          <div class="placeholder" style="height:72px">关键对手 / item id</div>
+        </div>
+
+        <div class="mockup">
+          <div class="mockup-header">当前 SKU 摘要</div>
+          <div class="mockup-body">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+              <div class="placeholder" style="height:96px">趋势判读摘要</div>
+              <div class="placeholder" style="height:96px">建议卡片 / 评分结果</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="mockup">
+          <div class="mockup-header">趋势与对手信息</div>
+          <div class="mockup-body">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+              <div class="placeholder" style="height:156px">价格 / 销量 / 市占趋势</div>
+              <div class="placeholder" style="height:156px">出单最低价对手 / 出单最好对手</div>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:0.95fr 1.05fr;gap:12px">
+          <div class="mockup">
+            <div class="mockup-header">历史运营跟踪记录</div>
+            <div class="mockup-body">
+              <div class="placeholder" style="height:110px">历史卡片 1</div>
+              <div class="placeholder" style="height:92px;margin-top:8px">历史卡片 2</div>
+            </div>
+          </div>
+          <div class="mockup">
+            <div class="mockup-header">新增运营跟踪记录</div>
+            <div class="mockup-body">
+              <div class="placeholder" style="height:86px">核心字段表单</div>
+              <div class="placeholder" style="height:130px;margin-top:8px">item id 明细表格</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="section">
+  <h3>这个版本的重心</h3>
+  <div class="pros-cons">
+    <div class="pros">
+      <h4>优点</h4>
+      <ul>
+        <li>单个 SKU 的信息路径非常完整</li>
+        <li>历史与新增记录天然贴近详情上下文</li>
+        <li>更像真正的运营处理台，而不是报表页</li>
+      </ul>
+    </div>
+    <div class="cons">
+      <h4>代价</h4>
+      <ul>
+        <li>建议列表会退居到左侧清单，不再是视觉中心</li>
+        <li>如果一次要批量扫很多 SKU，全局感会比现在弱</li>
+      </ul>
+    </div>
+  </div>
+</div>
